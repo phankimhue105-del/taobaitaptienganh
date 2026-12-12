@@ -15,7 +15,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { ExtractedMaterial, CefrLevel } from '../types';
-import { fetchExtractMaterials } from '../utils/apiClient';
+import { fetchExtractMaterials, getApiErrorMessage } from '../utils/apiClient';
 import { computeStringHash, getCachedMaterial, setCachedMaterial } from '../utils/storage';
 
 interface MaterialInputSectionProps {
@@ -156,16 +156,20 @@ export const MaterialInputSection: React.FC<MaterialInputSectionProps> = ({
       lastAnalyzedDataRef.current = data;
       setCachedMaterial(inputSignature, data);
     } catch (err: any) {
+      const message = getApiErrorMessage(
+        err,
+        'Không thể kết nối đến máy chủ hoặc xử lý học liệu. Vui lòng thử lại.'
+      );
       const isQuota =
         err.status === 429 ||
         err.isDailyQuotaExhausted ||
         err.quotaType === 'daily' ||
         err.code === 'DAILY_QUOTA_EXHAUSTED' ||
-        err.message?.includes('hạn mức') ||
-        err.message?.includes('429');
+        message.includes('hạn mức') ||
+        message.includes('429');
 
       setExtractError({
-        message: err.message || 'Không thể kết nối đến máy chủ.',
+        message,
         isQuota: Boolean(isQuota),
         model: err.model,
       });
