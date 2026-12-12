@@ -6,6 +6,30 @@
 
 import { ExtractedMaterial } from '../types';
 
+function getErrorText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim();
+  }
+
+  if (!value || typeof value !== 'object') {
+    return '';
+  }
+
+  const record = value as Record<string, unknown>;
+  const candidates = [record.message, record.error, record.details, record.detail];
+
+  for (const candidate of candidates) {
+    const text = getErrorText(candidate);
+    if (text) return text;
+  }
+
+  return '';
+}
+
+export function getApiErrorMessage(error: unknown, fallback: string): string {
+  return getErrorText(error) || fallback;
+}
+
 export class ApiError extends Error {
   status: number;
   statusText: string;
@@ -85,8 +109,11 @@ async function parseResponse<T = any>(response: Response): Promise<T> {
   if (!response.ok) {
     let errorMessage = `Yêu cầu thất bại với mã lỗi ${response.status} (${response.statusText})`;
 
-    if (isJsonParseSuccess && parsedData && (parsedData.error || parsedData.message)) {
-      errorMessage = parsedData.error || parsedData.message;
+    if (isJsonParseSuccess) {
+      errorMessage = getApiErrorMessage(
+        parsedData,
+        errorMessage
+      );
     } else if (rawText.includes('<html') || rawText.includes('The page cannot be found') || rawText.includes('NOT_FOUND')) {
       errorMessage = `Không tìm thấy endpoint API (${response.status} ${response.statusText}). Hãy kiểm tra xem Vercel Functions đã được triển khai chính xác chưa.`;
     } else if (rawText.length > 0) {
