@@ -17,6 +17,7 @@ import path from 'path';
 import { parseUnderlineToRuns } from './src/utils/docxExport';
 import { validateAndFixMcqBalance } from './src/utils/mcqQuality';
 import { extractJsonFromText, normalizeExercisesPayload } from './src/server/aiService';
+import { getApiErrorMessage } from './src/utils/apiClient';
 
 console.log('================================================================');
 console.log('   BẮT ĐẦU KIỂM THỬ XÁC MINH CÁC CHỨC NĂNG DỰ ÁN EDUGENIUS');
@@ -284,6 +285,86 @@ assert(
   validated.exercises.length === 1 && validated.exercises[0].questions.length === 2,
   'Hàm validateAndFixMcqBalance xử lý hợp lệ dữ liệu bài tập trắc nghiệm',
   `Kết quả phân tích: ${validated.report.summary}`
+);
+
+const repeatedAnswerExercises: any[] = [
+  {
+    id: 'ex-balanced',
+    title: 'Balanced MCQ',
+    format: 'mcq_4',
+    questions: Array.from({ length: 12 }, (_, index) => ({
+      id: `q-${index + 1}`,
+      number: index + 1,
+      prompt: `Question ${index + 1}`,
+      options: [
+        { key: 'A', text: 'Correct answer' },
+        { key: 'B', text: 'Option B' },
+        { key: 'C', text: 'Option C' },
+        { key: 'D', text: 'Option D' },
+      ],
+      correctAnswer: 'A. Correct answer',
+      explanation: 'Correct option',
+    })),
+  },
+];
+
+const balanced = validateAndFixMcqBalance(repeatedAnswerExercises);
+const balancedDistribution = balanced.report.distributions[0]?.distribution || {};
+const balancedMaxRun = balanced.report.distributions[0]?.maxConsecutiveAnswers || 0;
+assert(
+  Object.values(balancedDistribution).every((count) => count === 3),
+  'Phân bố đáp án MCQ cân bằng giữa A/B/C/D',
+  `Phân bố: ${JSON.stringify(balancedDistribution)}`
+);
+assert(
+  balancedMaxRun <= 2,
+  'Không tạo chuỗi đáp án đúng liên tiếp vượt quá 2 câu',
+  `Chuỗi liên tiếp dài nhất: ${balancedMaxRun}`
+);
+
+const balancedAnswers = balanced.exercises[0].questions.map((q: any) =>
+  q.correctAnswer.match(/^([A-D])/)?.[1]
+);
+assert(
+  balanced.exercises[0].questions.every((q: any, index: number) => {
+    const key = balancedAnswers[index];
+    return q.options.find((option: any) => option.key === key)?.text === 'Correct answer';
+  }),
+  'CorrectAnswer vẫn khớp với phương án đúng sau khi xáo trộn',
+  `Đáp án sau xử lý: ${balancedAnswers.join(',')}`
+);
+
+const trueFalseExercises: any[] = [
+  {
+    id: 'ex-tf',
+    title: 'True/False',
+    format: 'true_false',
+    questions: Array.from({ length: 6 }, (_, index) => ({
+      id: `tf-${index + 1}`,
+      number: index + 1,
+      prompt: `Statement ${index + 1}`,
+      options: [
+        { key: 'A', text: 'True' },
+        { key: 'B', text: 'False' },
+      ],
+      correctAnswer: 'A. True',
+      explanation: 'Correct',
+    })),
+  },
+];
+
+const trueFalseResult = validateAndFixMcqBalance(trueFalseExercises);
+assert(
+  trueFalseResult.report.distributions.length === 0 &&
+    trueFalseResult.exercises[0].questions.every((q: any) => q.correctAnswer === 'A. True'),
+  'Không áp dụng cân bằng đáp án A/B/C/D cho dạng True/False',
+  'Dữ liệu True/False được giữ nguyên.'
+);
+
+assert(
+  getApiErrorMessage({ error: { message: 'Không thể trích xuất học liệu.' } }, 'Lỗi chung') ===
+    'Không thể trích xuất học liệu.',
+  'API client trích xuất thông báo lỗi từ object thay vì hiển thị [object Object]'
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
