@@ -28,6 +28,7 @@ export interface AnswerDistribution {
   exerciseTitle: string;
   distribution: Record<string, number>;  // { A: 3, B: 2, C: 4, D: 1 }
   isBalanced: boolean;
+  maxConsecutiveAnswers: number;
 }
 
 export interface QualityReport {
@@ -49,14 +50,14 @@ export interface QualityReport {
 export function parseCorrectKey(correctAnswer: string): string {
   if (!correctAnswer) return '';
   const s = correctAnswer.trim();
+  // True / False
+  if (/^true(?:[.)\s]|$)/i.test(s)) return 'A';
+  if (/^false(?:[.)\s]|$)/i.test(s)) return 'B';
   // Pattern "A. text" or "A."
   const m = s.match(/^([A-Da-dTrFf][a-z]*)[.)\s]/);
   if (m) return m[1].charAt(0).toUpperCase();
   // Single letter
   if (/^[A-Da-d]$/.test(s)) return s.toUpperCase();
-  // True / False
-  if (/^true$/i.test(s)) return 'A';
-  if (/^false$/i.test(s)) return 'B';
   // Key at start
   if (s.length >= 1) return s.charAt(0).toUpperCase();
   return '';
@@ -66,9 +67,14 @@ export function parseCorrectKey(correctAnswer: string): string {
 // MCQ-only formats
 // ─────────────────────────────────────────────────────────────────────────────
 const MCQ_FORMATS: ExerciseFormat[] = ['mcq_4', 'mcq_3', 'true_false'];
+const MULTIPLE_CHOICE_FORMATS: ExerciseFormat[] = ['mcq_4', 'mcq_3'];
 
 function isMCQFormat(format: ExerciseFormat): boolean {
   return MCQ_FORMATS.includes(format);
+}
+
+function isMultipleChoiceFormat(format: ExerciseFormat): boolean {
+  return MULTIPLE_CHOICE_FORMATS.includes(format);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -80,39 +86,32 @@ function isMCQFormat(format: ExerciseFormat): boolean {
  * Không thay đổi nội dung đáp án đúng, chỉ thay đổi vị trí (key A/B/C/D).
  * Trả về câu hỏi mới.
  */
-function shuffleOptions(q: QuestionItem): QuestionItem {
-  if (!q.options || q.options.length < 2) return q;
+function shuffleOptionsToKey(q: QuestionItem, targetKey: string, numOptions: number): QuestionItem {
+  if (!q.options || q.options.length !== numOptions) return q;
 
-  const oldOptions = [...q.options];
+  const expectedKeys = ['A', 'B', 'C', 'D'].slice(0, numOptions);
+  if (!expectedKeys.includes(targetKey)) return q;
+
   const oldCorrectKey = parseCorrectKey(q.correctAnswer);
+  const correctOption = q.options.find(o => o.key === oldCorrectKey);
+  if (!correctOption || parseCorrectKey(q.correctAnswer) === targetKey) return q;
 
-  // Tìm text của đáp án đúng
-  const correctOption = oldOptions.find(o => o.key === oldCorrectKey);
-  if (!correctOption) return q; // không tìm thấy, giữ nguyên
+  const targetIndex = expectedKeys.indexOf(targetKey);
+  const correctIndex = q.options.findIndex(o => o === correctOption);
+  if (correctIndex === -1) return q;
 
-  // Xáo trộn (Fisher-Yates)
-  const shuffled = [...oldOptions];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
+  const shuffled = [...q.options];
+  [shuffled[targetIndex], shuffled[correctIndex]] = [shuffled[correctIndex], shuffled[targetIndex]];
 
-  // Gán lại key A/B/C/D theo thứ tự mới
-  const keyMap: Record<number, string> = { 0: 'A', 1: 'B', 2: 'C', 3: 'D' };
   const newOptions = shuffled.map((opt, idx) => ({
     ...opt,
-    key: keyMap[idx] || opt.key,
+    key: expectedKeys[idx],
   }));
 
-  // Tìm key mới của đáp án đúng
-  const newCorrectOption = newOptions.find(o => o.text === correctOption.text);
-  const newCorrectKey = newCorrectOption ? newCorrectOption.key : oldCorrectKey;
-
-  // Cập nhật correctAnswer giữ nguyên format "A. text" nếu ban đầu có text
-  let newCorrectAnswer = newCorrectKey;
-  if (q.correctAnswer.includes('.')) {
-    newCorrectAnswer = `${newCorrectKey}. ${correctOption.text}`;
-  }
+  const answerHasText = /^\s*[A-Da-d][.)]\s*/.test(q.correctAnswer);
+  const newCorrectAnswer = answerHasText
+    ? `${targetKey}. ${correctOption.text}`
+    : targetKey;
 
   return {
     ...q,
@@ -127,73 +126,90 @@ function shuffleOptions(q: QuestionItem): QuestionItem {
 
 /**
  * Kiểm tra xem phân bổ có bị lệch quá mức không.
- * Tiêu chí: max count - min count <= 2 (với đề từ 4 câu trở lên).
+ * Tiêu chí: max count - min count <= 1.
  */
 function isDistributionBalanced(dist: Record<string, number>, numOptions: number): boolean {
   const keys = ['A', 'B', 'C', 'D'].slice(0, numOptions);
   const counts = keys.map(k => dist[k] ?? 0);
   const max = Math.max(...counts);
   const min = Math.min(...counts);
-  return max - min <= 2;
+  return max - min <= 1;
 }
 
-/**
- * Cố gắng cân bằng phân bổ A/B/C/D bằng cách xáo trộn options của một số câu.
- * Tối đa thử 5 lần xáo trộn.
- */
+function getMaxConsecutiveAnswers(questions: QuestionItem[]): number {
+  let maxRun = 0;
+  let currentRun = 0;
+  let previousKey = '';
+
+  questions.forEach((q) => {
+    const key = parseCorrectKey(q.correctAnswer);
+    if (!key || key !== previousKey) {
+      currentRun = key ? 1 : 0;
+    } else {
+      currentRun++;
+    }
+    maxRun = Math.max(maxRun, currentRun);
+    previousKey = key;
+  });
+
+  return maxRun;
+}
+
+function buildTargetKeys(
+  questions: QuestionItem[],
+  numOptions: number,
+  exerciseId: string
+): string[] {
+  const keys = ['A', 'B', 'C', 'D'].slice(0, numOptions);
+  const counts = Object.fromEntries(keys.map(key => [key, 0])) as Record<string, number>;
+  const targetKeys: string[] = [];
+  let previousKey = '';
+  let previousPreviousKey = '';
+
+  const seed = exerciseId.split('').reduce((sum, char) => sum + char.charCodeAt(0), 0);
+
+  questions.forEach((q, index) => {
+    const currentKey = parseCorrectKey(q.correctAnswer);
+    const candidates = keys
+      .filter(key => !(key === previousKey && key === previousPreviousKey))
+      .sort((a, b) => {
+        const countDifference = counts[a] - counts[b];
+        if (countDifference !== 0) return countDifference;
+
+        const offsetA = (keys.indexOf(a) + seed + index) % keys.length;
+        const offsetB = (keys.indexOf(b) + seed + index) % keys.length;
+        if (offsetA !== offsetB) return offsetA - offsetB;
+
+        if (a === currentKey) return -1;
+        if (b === currentKey) return 1;
+        return 0;
+      });
+
+    const targetKey = candidates[0] || keys[index % keys.length];
+    targetKeys.push(targetKey);
+    counts[targetKey]++;
+    previousPreviousKey = previousKey;
+    previousKey = targetKey;
+  });
+
+  return targetKeys;
+}
+
 function balanceExercise(ex: ExerciseResult): { exercise: ExerciseResult; shuffledCount: number } {
-  if (!isMCQFormat(ex.format) || ex.questions.length < 4) {
+  if (!isMultipleChoiceFormat(ex.format) || ex.questions.length < 2) {
     return { exercise: ex, shuffledCount: 0 };
   }
 
   const numOptions = ex.format === 'mcq_3' ? 3 : ex.format === 'true_false' ? 2 : 4;
-  let questions = [...ex.questions];
-  let dist = countDistribution(questions);
-
-  if (isDistributionBalanced(dist, numOptions)) {
-    return { exercise: ex, shuffledCount: 0 };
-  }
-
+  const targetKeys = buildTargetKeys(ex.questions, numOptions, ex.id);
   let shuffledCount = 0;
-  const maxAttempts = 5;
 
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    // Tìm key đang có nhiều nhất và ít nhất
-    const keys = ['A', 'B', 'C', 'D'].slice(0, numOptions);
-    const sortedKeys = [...keys].sort((a, b) => (dist[b] ?? 0) - (dist[a] ?? 0));
-    const mostFrequentKey = sortedKeys[0];
-    const leastFrequentKey = sortedKeys[sortedKeys.length - 1];
-
-    if ((dist[mostFrequentKey] ?? 0) - (dist[leastFrequentKey] ?? 0) <= 2) {
-      break; // đã cân bằng
-    }
-
-    // Tìm câu đầu tiên có đáp án là mostFrequentKey và xáo trộn nó
-    const targetIdx = questions.findIndex(
-      q => parseCorrectKey(q.correctAnswer) === mostFrequentKey && (q.options?.length ?? 0) >= 2
-    );
-
-    if (targetIdx === -1) break;
-
-    // Xáo trộn options câu này cho đến khi đáp án đúng rơi vào key khác (ưu tiên leastFrequentKey)
-    let bestShuffled = questions[targetIdx];
-    for (let tryIdx = 0; tryIdx < 8; tryIdx++) {
-      const candidate = shuffleOptions(questions[targetIdx]);
-      const newKey = parseCorrectKey(candidate.correctAnswer);
-      if (newKey !== mostFrequentKey) {
-        bestShuffled = candidate;
-        if (newKey === leastFrequentKey) break; // tốt nhất
-      }
-    }
-
-    if (parseCorrectKey(bestShuffled.correctAnswer) !== mostFrequentKey) {
-      questions[targetIdx] = bestShuffled;
-      shuffledCount++;
-      dist = countDistribution(questions);
-    } else {
-      break; // không thể đổi key của câu này nữa
-    }
-  }
+  const questions = ex.questions.map((question, index) => {
+    const targetKey = targetKeys[index];
+    const shuffled = shuffleOptionsToKey(question, targetKey, numOptions);
+    if (shuffled !== question) shuffledCount++;
+    return shuffled;
+  });
 
   return { exercise: { ...ex, questions }, shuffledCount };
 }
@@ -214,8 +230,28 @@ function countDistribution(questions: QuestionItem[]): Record<string, number> {
 function validateExercise(ex: ExerciseResult, issues: QuestionIssue[]) {
   if (!isMCQFormat(ex.format)) return;
 
+  const expectedOptionCount = ex.format === 'mcq_3' ? 3 : ex.format === 'mcq_4' ? 4 : 2;
+  const expectedKeys = ['A', 'B', 'C', 'D'].slice(0, expectedOptionCount);
+
   for (const q of ex.questions) {
-    if (!q.options || q.options.length === 0) continue;
+    if (!q.options || q.options.length === 0) {
+      issues.push({
+        exerciseId: ex.id,
+        exerciseTitle: ex.title,
+        questionNumber: q.number,
+        issue: 'Câu hỏi trắc nghiệm không có phương án lựa chọn.',
+      });
+      continue;
+    }
+
+    if (q.options.length !== expectedOptionCount) {
+      issues.push({
+        exerciseId: ex.id,
+        exerciseTitle: ex.title,
+        questionNumber: q.number,
+        issue: `Câu hỏi có ${q.options.length} phương án nhưng định dạng yêu cầu ${expectedOptionCount}.`,
+      });
+    }
 
     // 1. Kiểm tra key trùng lặp
     const keysSeen = new Set<string>();
@@ -231,6 +267,16 @@ function validateExercise(ex: ExerciseResult, issues: QuestionIssue[]) {
       keysSeen.add(opt.key);
     }
 
+    const missingKeys = expectedKeys.filter(key => !keysSeen.has(key));
+    if (missingKeys.length > 0) {
+      issues.push({
+        exerciseId: ex.id,
+        exerciseTitle: ex.title,
+        questionNumber: q.number,
+        issue: `Thiếu key phương án: ${missingKeys.join(', ')}.`,
+      });
+    }
+
     // 2. Kiểm tra correctAnswer tồn tại trong options
     const correctKey = parseCorrectKey(q.correctAnswer);
     const validKeys = q.options.map(o => o.key);
@@ -240,6 +286,17 @@ function validateExercise(ex: ExerciseResult, issues: QuestionIssue[]) {
         exerciseTitle: ex.title,
         questionNumber: q.number,
         issue: `Đáp án đúng "${correctKey}" không khớp với các phương án (${validKeys.join(', ')}).`,
+      });
+    }
+
+    const correctOption = q.options.find(o => o.key === correctKey);
+    const answerTextMatch = q.correctAnswer.match(/^\s*[A-Da-d][.)]\s*(.+)$/);
+    if (correctOption && answerTextMatch && answerTextMatch[1].trim() !== correctOption.text.trim()) {
+      issues.push({
+        exerciseId: ex.id,
+        exerciseTitle: ex.title,
+        questionNumber: q.number,
+        issue: 'Nội dung đáp án đúng không khớp với phương án tương ứng.',
       });
     }
 
@@ -282,19 +339,19 @@ export function validateAndFixMcqBalance(
   let totalFixed = 0;
 
   const processedExercises = exercises.map((ex) => {
-    // 1. Validate
-    validateExercise(ex, issues);
-
-    // 2. Balance (chỉ với MCQ có đủ câu)
+    // 1. Balance (chỉ với Multiple Choice)
     let finalEx = ex;
-    if (balance && isMCQFormat(ex.format) && ex.questions.length >= 4) {
+    if (balance && isMultipleChoiceFormat(ex.format)) {
       const { exercise: balanced, shuffledCount } = balanceExercise(ex);
       finalEx = balanced;
       totalShuffled += shuffledCount;
     }
 
+    // 2. Validate dữ liệu sau khi xử lý để đảm bảo key và đáp án vẫn khớp.
+    validateExercise(finalEx, issues);
+
     // 3. Record distribution
-    if (isMCQFormat(ex.format)) {
+    if (isMultipleChoiceFormat(ex.format)) {
       const dist = countDistribution(finalEx.questions);
       const numOptions = ex.format === 'mcq_3' ? 3 : ex.format === 'true_false' ? 2 : 4;
       distributions.push({
@@ -302,6 +359,7 @@ export function validateAndFixMcqBalance(
         exerciseTitle: ex.title,
         distribution: dist,
         isBalanced: isDistributionBalanced(dist, numOptions),
+        maxConsecutiveAnswers: getMaxConsecutiveAnswers(finalEx.questions),
       });
     }
 
