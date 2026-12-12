@@ -25,7 +25,7 @@ export default async function handler(req: any, res: any) {
 
     if (fileBase64 && typeof fileBase64 === 'string' && fileBase64.length > 5 * 1024 * 1024) {
       return res.status(413).json({
-        error: 'Dung lượng tệp quá lớn (> 4MB). Vui lòng chọn tệp nhỏ hơn để đảm bảo giới hạn Serverless.',
+        error: 'Dung lượng tệp quá lớn. Vui lòng chọn tệp nhỏ hơn để đảm bảo giới hạn Serverless.',
       });
     }
 
