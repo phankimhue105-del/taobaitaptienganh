@@ -194,13 +194,16 @@ export async function extractMaterialsService(params: ExtractMaterialsParams) {
   const parts: any[] = [];
   let extractedDocxText = '';
 
-  const isWordDoc =
-    (fileName && (fileName.endsWith('.docx') || fileName.endsWith('.doc'))) ||
+  const lowerFileName = fileName?.toLowerCase() || '';
+  const isDocx =
+    lowerFileName.endsWith('.docx') ||
     mimeType?.includes('wordprocessingml') ||
-    mimeType?.includes('msword') ||
     mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  const isLegacyWordDoc =
+    lowerFileName.endsWith('.doc') ||
+    mimeType === 'application/msword';
 
-  if (fileBase64 && isWordDoc) {
+  if (fileBase64 && isDocx) {
     try {
       const buffer = Buffer.from(fileBase64, 'base64');
       const docResult = await mammoth.extractRawText({ buffer });
@@ -208,14 +211,26 @@ export async function extractMaterialsService(params: ExtractMaterialsParams) {
     } catch (docxErr) {
       console.warn('Mammoth docx parse warning:', docxErr);
     }
+  } else if (fileBase64 && isLegacyWordDoc) {
+    parts.push({
+      inlineData: {
+        mimeType: 'application/msword',
+        data: fileBase64,
+      },
+    });
+    parts.push({
+      text: 'Trích xuất toàn bộ nội dung từ tệp Word (.doc) đính kèm một cách chính xác.',
+    });
   } else if (fileBase64 && mimeType) {
     let resolvedMime = mimeType;
-    if (fileName?.endsWith('.pdf') || mimeType === 'application/pdf') {
+    if (lowerFileName.endsWith('.pdf') || mimeType === 'application/pdf') {
       resolvedMime = 'application/pdf';
-    } else if (fileName?.endsWith('.png') || mimeType === 'image/png') {
+    } else if (lowerFileName.endsWith('.png') || mimeType === 'image/png') {
       resolvedMime = 'image/png';
-    } else if (fileName?.endsWith('.jpg') || fileName?.endsWith('.jpeg') || mimeType === 'image/jpeg') {
+    } else if (lowerFileName.endsWith('.jpg') || lowerFileName.endsWith('.jpeg') || mimeType === 'image/jpeg') {
       resolvedMime = 'image/jpeg';
+    } else if (lowerFileName.endsWith('.webp') || mimeType === 'image/webp') {
+      resolvedMime = 'image/webp';
     }
 
     parts.push({
@@ -239,6 +254,11 @@ export async function extractMaterialsService(params: ExtractMaterialsParams) {
 
   // Collapse multiple empty lines
   const combinedInput = rawInput.replace(/\n\s*\n\s*\n+/g, '\n\n');
+  const hasInlineData = parts.some((part) => Boolean(part.inlineData));
+
+  if (!combinedInput && !hasInlineData) {
+    throw new Error('Không thể trích xuất nội dung từ tệp đã tải lên. Vui lòng kiểm tra tệp hoặc nhập văn bản học liệu.');
+  }
 
   const extractionPrompt = `
 Hãy phân tích nguồn học liệu sau và trích xuất thông tin sư phạm theo định dạng JSON chuẩn:
@@ -284,7 +304,21 @@ Yêu cầu xuất ra JSON với các trường:
   });
 
   const resultText = response.text || '{}';
-  const parsedData = JSON.parse(resultText);
+  if (!resultText.trim()) {
+    throw new Error('Gemini không trả về dữ liệu phân tích học liệu. Vui lòng thử lại.');
+  }
+
+  let parsedData: any;
+  try {
+    parsedData = JSON.parse(extractJsonFromText(resultText));
+  } catch (parseErr: any) {
+    console.error('Lỗi parse JSON khi trích xuất học liệu:', parseErr?.message);
+    throw new Error('Dữ liệu phân tích từ Gemini không đúng định dạng JSON. Vui lòng thử lại.');
+  }
+
+  if (!parsedData || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
+    throw new Error('Gemini trả về dữ liệu học liệu không hợp lệ. Vui lòng thử lại.');
+  }
 
   if (extractedDocxText && !text) {
     parsedData._rawDocxText = extractedDocxText;
@@ -453,6 +487,7 @@ QUY TẮC CHẤT LƯỢNG CÂU HỎI TRẮC NGHIỆM (Bắt buộc cho mọi đ�
 12. Không để đáp án đúng nổi bật bất thường vì dài hơn, ngắn hơn hoặc có cấu trúc khác biệt rõ ràng so với các phương án còn lại.
 13. Phương án nhiễu phải sai rõ ràng về ngữ pháp hoặc ngữ nghĩa nhưng vẫn hợp lý để đánh lừa học sinh thiếu kiến thức.
 14. Bài Phát âm (Pronunciation & Stress): Dùng thẻ HTML <u>phần cần gạch chân</u> cho âm tiết hoặc nhóm chữ cần kiểm tra trong prompt câu hỏi. TUYỆT ĐỐI không dùng ký hiệu '>', '>>', mũi tên hoặc ký tự thay thế khác.
+15. Với bài trắc nghiệm 3 hoặc 4 phương án, phân bố đáp án đúng giữa các key phù hợp tương đối đồng đều trong từng bài; không để quá 2 câu liên tiếp có cùng key đáp án. Không cố ý đặt đáp án theo một chuỗi lặp lại dễ đoán; ưu tiên tính chính xác nội dung hơn phân bố hình thức.
 ${totalExams > 1 ? `
 NHIỀU ĐỀ – YÊU CẦU ĐẶC BIỆT:
 Đây là ĐỀ SỐ ${examVariant} trong tổng số ${totalExams} đề cần tạo từ cùng nguồn học liệu. Yêu cầu bắt buộc:
