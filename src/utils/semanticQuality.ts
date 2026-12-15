@@ -270,6 +270,21 @@ function threePlusOneStressAnswer(groups: readonly StressGroup[]): string | unde
   return threePlusOneAnswer(groups.map((group) => String(group.primaryStressSyllable)));
 }
 
+function hasSyllableCountMismatch(possibleGroups: readonly (readonly StressGroup[])[]): boolean {
+  function visit(index: number, syllableCounts: Set<number>): boolean {
+    if (index === possibleGroups.length) return syllableCounts.size > 1;
+
+    for (const group of possibleGroups[index]) {
+      const next = new Set(syllableCounts);
+      next.add(group.syllableCount);
+      if (next.size > 1 || visit(index + 1, next)) return true;
+    }
+    return false;
+  }
+
+  return visit(0, new Set<number>());
+}
+
 function parseAnswerKey(correctAnswer: string): string {
   const value = correctAnswer.trim();
   const match = value.match(/^([A-D])(?:[.)]\s*|\s+)/i);
@@ -285,13 +300,25 @@ export function validateGraphemeSpan(
   end: number,
   questionNumber: number = 0
 ): GraphemeSpanValidation {
-  const codePoints = Array.from(word);
+  if (typeof Intl.Segmenter !== 'function') {
+    return {
+      valid: false,
+      error: createError(
+        questionNumber,
+        'GRAPHEME_SPAN_INVALID',
+        'Runtime không hỗ trợ phân đoạn grapheme Unicode.'
+      ),
+    };
+  }
+
+  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const graphemeClusters = [...segmenter.segment(word)].map((segment) => segment.segment);
   if (
     !Number.isInteger(start) ||
     !Number.isInteger(end) ||
     start < 0 ||
     end <= start ||
-    end > codePoints.length
+    end > graphemeClusters.length
   ) {
     return {
       valid: false,
@@ -299,7 +326,7 @@ export function validateGraphemeSpan(
     };
   }
 
-  const selected = codePoints.slice(start, end).join('');
+  const selected = graphemeClusters.slice(start, end).join('');
   if (selected !== grapheme) {
     return {
       valid: false,
@@ -485,7 +512,8 @@ export function computePronunciationAnswerKeys(
         'Không tồn tại tổ hợp biến thể nào thỏa đúng 3 lựa chọn cùng âm và 1 lựa chọn khác âm.'
       )
     );
-  } else if (result.answerKeys.length > 1) {
+  }
+  if (result.answerKeys.length > 1) {
     errors.push(
       createError(
         questionNumber,
@@ -607,6 +635,17 @@ export function computeWordStressAnswerKeys(
 
   if (errors.length > 0 || possibleGroups.length !== candidate.options.length) {
     return { answerKeys: [], errors };
+  }
+
+  if (hasSyllableCountMismatch(possibleGroups)) {
+    errors.push(
+      createError(
+        questionNumber,
+        'SYLLABLE_COUNT_MISMATCH',
+        'Có ít nhất một tổ hợp biến thể khiến các từ không có cùng số âm tiết.',
+        candidate.options.map((option) => option.key)
+      )
+    );
   }
 
   const result = enumerateAnswerKeys(
