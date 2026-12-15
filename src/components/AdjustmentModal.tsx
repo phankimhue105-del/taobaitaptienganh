@@ -21,7 +21,7 @@ interface AdjustmentModalProps {
   selectedExerciseId?: string;
   targetQuestionNumber?: number;
   rawMaterialText?: string;
-  onExerciseUpdated: (updatedExercise: ExerciseResult, summary: string) => void;
+  onExerciseUpdated: (updatedExercise: ExerciseResult, summary: string) => boolean;
 }
 
 export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
@@ -77,7 +77,14 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
       });
 
       if (data.updatedExercise) {
-        onExerciseUpdated(data.updatedExercise, data.adjustmentSummary || 'Đã điều chỉnh thành công.');
+        const applied = onExerciseUpdated(
+          data.updatedExercise,
+          data.adjustmentSummary || 'Đã điều chỉnh thành công.'
+        );
+        if (!applied) {
+          setError('Bài tập điều chỉnh không đạt kiểm định cấu trúc. Nội dung gốc đã được giữ nguyên.');
+          return;
+        }
         setFeedback(data.adjustmentSummary || 'Đã cập nhật bài tập.');
         setTimeout(() => {
           onClose();
