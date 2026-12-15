@@ -15,7 +15,10 @@
 import fs from 'fs';
 import path from 'path';
 import { parseUnderlineToRuns } from './src/utils/docxExport';
-import { validateAndFixMcqBalance } from './src/utils/mcqQuality';
+import {
+  mergeValidatedExerciseUpdate,
+  validateAndFixMcqBalance,
+} from './src/utils/mcqQuality';
 import { extractJsonFromText, normalizeExercisesPayload } from './src/server/aiService';
 import { getApiErrorMessage } from './src/utils/apiClient';
 
@@ -245,25 +248,45 @@ assert(
 // ─────────────────────────────────────────────────────────────────────────────
 console.log('\n[NHÓM 7] Kiểm tra kiểm soát chất lượng câu hỏi trắc nghiệm MCQ:');
 
-const sampleExercises: any[] = [
-  {
-    id: 'ex-sample',
+function createExercise(overrides: any = {}): any {
+  return {
+    id: 'ex-test',
+    order: 1,
+    title: 'Test exercise',
+    exerciseType: 'Multiple Choice',
     format: 'mcq_4',
+    cefrLevel: 'B1',
+    cognitiveLevel: 'Vận dụng',
+    focus: 'Test focus',
+    instruction: 'Choose the best answer.',
+    questions: [],
+    ...overrides,
+  };
+}
+
+function createMcqQuestion(overrides: any = {}): any {
+  return {
+    id: 'q1',
+    number: 1,
+    prompt: 'She decided _______ to the library yesterday.',
+    options: [
+      { key: 'A', text: 'to go' },
+      { key: 'B', text: 'going' },
+      { key: 'C', text: 'go' },
+      { key: 'D', text: 'went' },
+    ],
+    correctAnswer: 'A. to go',
+    explanation: 'decide + to-infinitive',
+    ...overrides,
+  };
+}
+
+const sampleExercises: any[] = [
+  createExercise({
+    id: 'ex-sample',
     questions: [
-      {
-        id: 'q1',
-        number: 1,
-        prompt: 'She decided _______ to the library yesterday.',
-        options: [
-          { key: 'A', text: 'to go' },
-          { key: 'B', text: 'going' },
-          { key: 'C', text: 'go' },
-          { key: 'D', text: 'went' },
-        ],
-        correctAnswer: 'A. to go',
-        explanation: 'decide + to-infinitive',
-      },
-      {
+      createMcqQuestion(),
+      createMcqQuestion({
         id: 'q2',
         number: 2,
         prompt: 'They are interested _______ protecting the environment.',
@@ -275,9 +298,9 @@ const sampleExercises: any[] = [
         ],
         correctAnswer: 'A. in',
         explanation: 'interested in',
-      },
+      }),
     ],
-  },
+  }),
 ];
 
 const validated = validateAndFixMcqBalance(sampleExercises);
@@ -288,10 +311,9 @@ assert(
 );
 
 const repeatedAnswerExercises: any[] = [
-  {
+  createExercise({
     id: 'ex-balanced',
     title: 'Balanced MCQ',
-    format: 'mcq_4',
     questions: Array.from({ length: 12 }, (_, index) => ({
       id: `q-${index + 1}`,
       number: index + 1,
@@ -305,7 +327,7 @@ const repeatedAnswerExercises: any[] = [
       correctAnswer: 'A. Correct answer',
       explanation: 'Correct option',
     })),
-  },
+  }),
 ];
 
 const balanced = validateAndFixMcqBalance(repeatedAnswerExercises);
@@ -335,7 +357,7 @@ assert(
 );
 
 const trueFalseExercises: any[] = [
-  {
+  createExercise({
     id: 'ex-tf',
     title: 'True/False',
     format: 'true_false',
@@ -350,7 +372,7 @@ const trueFalseExercises: any[] = [
       correctAnswer: 'A. True',
       explanation: 'Correct',
     })),
-  },
+  }),
 ];
 
 const trueFalseResult = validateAndFixMcqBalance(trueFalseExercises);
@@ -359,6 +381,151 @@ assert(
     trueFalseResult.exercises[0].questions.every((q: any) => q.correctAnswer === 'A. True'),
   'Không áp dụng cân bằng đáp án A/B/C/D cho dạng True/False',
   'Dữ liệu True/False được giữ nguyên.'
+);
+
+const validMcq = validateAndFixMcqBalance([
+  createExercise({ questions: [createMcqQuestion()] }),
+], false);
+assert(
+  validMcq.valid && validMcq.acceptedQuestions.length === 1 && validMcq.rejectedQuestions.length === 0,
+  'Câu trắc nghiệm hợp lệ được chấp nhận',
+  'Gate trả về valid=true và giữ nguyên câu hỏi.'
+);
+
+const missingPrompt = validateAndFixMcqBalance([
+  createExercise({ questions: [createMcqQuestion({ prompt: '   ' })] }),
+], false);
+assert(
+  !missingPrompt.valid && missingPrompt.rejectedQuestions.length === 1,
+  'Câu thiếu nội dung bị từ chối',
+  'Lỗi cấu trúc được ghi nhận.'
+);
+
+const missingOption = validateAndFixMcqBalance([
+  createExercise({
+    questions: [createMcqQuestion({ options: [
+      { key: 'A', text: 'to go' },
+      { key: 'B', text: 'going' },
+      { key: 'C', text: 'go' },
+    ] })],
+  }),
+], false);
+assert(
+  missingOption.rejectedQuestions.length === 1,
+  'Câu thiếu phương án bị từ chối',
+  'Số phương án không khớp định dạng mcq_4.'
+);
+
+const duplicateKey = validateAndFixMcqBalance([
+  createExercise({
+    questions: [createMcqQuestion({ options: [
+      { key: 'A', text: 'to go' },
+      { key: 'A', text: 'going' },
+      { key: 'C', text: 'go' },
+      { key: 'D', text: 'went' },
+    ] })],
+  }),
+], false);
+assert(
+  duplicateKey.rejectedQuestions.length === 1,
+  'Key phương án trùng bị từ chối',
+  'Không cho phép hai phương án dùng cùng key.'
+);
+
+const duplicateText = validateAndFixMcqBalance([
+  createExercise({
+    questions: [createMcqQuestion({ options: [
+      { key: 'A', text: 'to go' },
+      { key: 'B', text: '  TO   GO ' },
+      { key: 'C', text: 'go' },
+      { key: 'D', text: 'went' },
+    ] })],
+  }),
+], false);
+assert(
+  duplicateText.rejectedQuestions.length === 1,
+  'Nội dung phương án trùng sau chuẩn hóa bị từ chối',
+  'Chuẩn hóa NFKC, khoảng trắng và chữ hoa/thường trước khi so sánh.'
+);
+
+const missingAnswer = validateAndFixMcqBalance([
+  createExercise({
+    questions: [createMcqQuestion({ correctAnswer: '' })],
+  }),
+], false);
+assert(
+  missingAnswer.rejectedQuestions.length === 1,
+  'Câu thiếu đáp án đúng bị từ chối',
+  'correctAnswer rỗng không được chấp nhận.'
+);
+
+const nonexistentAnswerKey = validateAndFixMcqBalance([
+  createExercise({
+    questions: [createMcqQuestion({ correctAnswer: 'E. to go' })],
+  }),
+], false);
+assert(
+  nonexistentAnswerKey.rejectedQuestions.length === 1,
+  'Key đáp án không tồn tại bị từ chối',
+  'Đáp án E không thuộc tập key A-D.'
+);
+
+const mismatchedAnswerText = validateAndFixMcqBalance([
+  createExercise({
+    questions: [createMcqQuestion({ correctAnswer: 'A. going' })],
+  }),
+], false);
+assert(
+  mismatchedAnswerText.rejectedQuestions.length === 1,
+  'Nội dung đáp án không khớp phương án bị từ chối',
+  'A. going không khớp với phương án A là to go.'
+);
+
+const validOpenEnded = validateAndFixMcqBalance([
+  createExercise({
+    format: 'open_ended',
+    exerciseType: 'Fill in the blanks',
+    questions: [createMcqQuestion({
+      options: undefined,
+      correctAnswer: 'to go',
+    })],
+  }),
+], false);
+assert(
+  validOpenEnded.valid && validOpenEnded.acceptedQuestions.length === 1,
+  'Bài tự luận hợp lệ được chấp nhận',
+  'Không áp dụng quy tắc phương án MCQ cho open_ended.'
+);
+
+const originalExercise = createExercise({
+  questions: [createMcqQuestion()],
+});
+const invalidAdjustment = createExercise({
+  questions: [createMcqQuestion({ correctAnswer: 'B. to go' })],
+});
+const adjustmentResult = mergeValidatedExerciseUpdate(originalExercise, invalidAdjustment);
+assert(
+  adjustmentResult.rejectedCount === 1 &&
+    adjustmentResult.exercise.questions[0].correctAnswer === 'A. to go',
+  'Điều chỉnh AI không hợp lệ không thay câu gốc',
+  'Câu sai cấu trúc được thay bằng câu hỏi gốc.'
+);
+
+const mixedResult = validateAndFixMcqBalance([
+  createExercise({
+    questions: [
+      createMcqQuestion(),
+      createMcqQuestion({ id: 'q2', number: 2, prompt: '   ' }),
+    ],
+  }),
+], false);
+assert(
+  mixedResult.exercises.length === 1 &&
+    mixedResult.exercises[0].questions.length === 1 &&
+    mixedResult.acceptedQuestions.length === 1 &&
+    mixedResult.rejectedQuestions.length === 1,
+  'Kết quả hỗn hợp chỉ giữ câu hợp lệ',
+  'Câu hợp lệ được giữ lại và câu lỗi bị loại.'
 );
 
 assert(
