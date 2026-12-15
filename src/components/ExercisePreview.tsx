@@ -23,6 +23,10 @@ import {
   Layers,
 } from 'lucide-react';
 import { ExerciseResult, QuestionItem } from '../types';
+import {
+  formatStructuralQualityMessage,
+  validateAndFixMcqBalance,
+} from '../utils/mcqQuality';
 
 /**
  * Chuẩn hóa các dạng đánh dấu gạch chân (<u>, >>word<<, >word<) thành HTML <u> an toàn
@@ -76,7 +80,46 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'student' | 'teacher' | 'script' | 'matrix'>('teacher');
   const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [editingDraft, setEditingDraft] = useState<QuestionItem | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const [copiedNotification, setCopiedNotification] = useState(false);
+
+  const startEditingQuestion = (question: QuestionItem) => {
+    setEditingQuestionId(question.id);
+    setEditingDraft({
+      ...question,
+      options: question.options?.map((option) => ({ ...option })),
+    });
+    setEditError(null);
+  };
+
+  const saveEditingQuestion = (exercise: ExerciseResult, originalQuestion: QuestionItem) => {
+    if (!editingDraft) return;
+
+    const candidateExercise: ExerciseResult = {
+      ...exercise,
+      questions: exercise.questions.map((question) =>
+        question.id === originalQuestion.id ? editingDraft : question
+      ),
+    };
+    const validation = validateAndFixMcqBalance([candidateExercise], false);
+    const accepted = validation.acceptedQuestions.includes(editingDraft);
+
+    if (!accepted) {
+      setEditError(
+        formatStructuralQualityMessage(
+          validation.errors,
+          validation.rejectedQuestions.length
+        )
+      );
+      return;
+    }
+
+    onUpdateQuestion(exercise.id, originalQuestion.id, editingDraft);
+    setEditingQuestionId(null);
+    setEditingDraft(null);
+    setEditError(null);
+  };
 
   const copyAsPlainText = () => {
     let output = '';
@@ -389,6 +432,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
             <div className="space-y-4 pt-1">
               {ex.questions.map((q) => {
                 const isEditing = editingQuestionId === q.id;
+                const draft = isEditing && editingDraft ? editingDraft : q;
 
                 return (
                   <div
@@ -407,12 +451,24 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                             <Edit3 className="w-4 h-4 text-blue-600" />
                             <span>Chỉnh sửa thủ công Câu {q.number} (Lưu trực tiếp • 0 token AI)</span>
                           </span>
-                          <button
-                            onClick={() => setEditingQuestionId(null)}
-                            className="text-[11px] bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded-lg font-semibold transition shadow-xs"
-                          >
-                            Xong & Đóng
-                          </button>
+                          <div className="flex items-center space-x-2">
+                            <button
+                              onClick={() => {
+                                setEditingQuestionId(null);
+                                setEditingDraft(null);
+                                setEditError(null);
+                              }}
+                              className="text-[11px] text-slate-600 hover:text-slate-800 px-2 py-1 rounded-lg font-semibold transition"
+                            >
+                              Hủy
+                            </button>
+                            <button
+                              onClick={() => saveEditingQuestion(ex, q)}
+                              className="text-[11px] bg-blue-600 hover:bg-blue-700 text-white px-3 py-1 rounded-lg font-semibold transition shadow-xs"
+                            >
+                              Xong & Đóng
+                            </button>
+                          </div>
                         </div>
 
                         {/* Prompt Input */}
@@ -422,22 +478,24 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                           </label>
                           <textarea
                             rows={2}
-                            value={q.prompt}
+                            value={draft.prompt}
                             onChange={(e) =>
-                              onUpdateQuestion(ex.id, q.id, { prompt: e.target.value })
+                              setEditingDraft((current) =>
+                                current ? { ...current, prompt: e.target.value } : current
+                              )
                             }
                             className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
                           />
                         </div>
 
                         {/* Options if Multiple Choice */}
-                        {q.options && q.options.length > 0 && (
+                        {draft.options && draft.options.length > 0 && (
                           <div className="space-y-1.5">
                             <label className="text-[11px] font-semibold text-slate-700 block">
                               Các phương án lựa chọn:
                             </label>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {q.options.map((opt) => (
+                              {draft.options.map((opt) => (
                                 <div key={opt.key} className="flex items-center space-x-1.5">
                                   <span className="font-bold text-xs text-blue-800 w-5 text-right shrink-0">
                                     {opt.key}.
@@ -446,10 +504,12 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                                     type="text"
                                     value={opt.text}
                                     onChange={(e) => {
-                                      const updatedOpts = q.options!.map((o) =>
+                                      const updatedOpts = draft.options!.map((o) =>
                                         o.key === opt.key ? { ...o, text: e.target.value } : o
                                       );
-                                      onUpdateQuestion(ex.id, q.id, { options: updatedOpts });
+                                      setEditingDraft((current) =>
+                                        current ? { ...current, options: updatedOpts } : current
+                                      );
                                     }}
                                     className="flex-1 px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
                                   />
@@ -467,9 +527,11 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                             </label>
                             <input
                               type="text"
-                              value={q.correctAnswer}
+                              value={draft.correctAnswer}
                               onChange={(e) =>
-                                onUpdateQuestion(ex.id, q.id, { correctAnswer: e.target.value })
+                                setEditingDraft((current) =>
+                                  current ? { ...current, correctAnswer: e.target.value } : current
+                                )
                               }
                               placeholder="VD: A. Phương án đúng"
                               className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white font-medium text-emerald-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -482,9 +544,13 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                             </label>
                             <input
                               type="text"
-                              value={q.cognitiveTag || ''}
+                              value={draft.cognitiveTag || ''}
                               onChange={(e) =>
-                                onUpdateQuestion(ex.id, q.id, { cognitiveTag: e.target.value as any })
+                                setEditingDraft((current) =>
+                                  current
+                                    ? { ...current, cognitiveTag: e.target.value as any }
+                                    : current
+                                )
                               }
                               placeholder="Nhận biết / Thông hiểu / Vận dụng"
                               className="w-full px-2.5 py-1 text-xs border border-slate-300 rounded-md bg-white text-slate-700 focus:outline-none focus:ring-1 focus:ring-blue-500"
@@ -499,13 +565,21 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                           </label>
                           <textarea
                             rows={2}
-                            value={q.explanation}
+                            value={draft.explanation}
                             onChange={(e) =>
-                              onUpdateQuestion(ex.id, q.id, { explanation: e.target.value })
+                              setEditingDraft((current) =>
+                                current ? { ...current, explanation: e.target.value } : current
+                              )
                             }
                             className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
                           />
                         </div>
+
+                        {editError && (
+                          <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-[11px] text-rose-700">
+                            {editError}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       /* Normal Display Mode */
@@ -524,7 +598,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                           {/* Quick Edit Trigger */}
                           <div className="opacity-0 group-hover:opacity-100 transition flex items-center space-x-1">
                             <button
-                              onClick={() => setEditingQuestionId(q.id)}
+                              onClick={() => startEditingQuestion(q)}
                               className="px-2 py-0.8 rounded-lg text-slate-600 hover:text-blue-700 hover:bg-blue-50 text-[11px] font-semibold flex items-center space-x-1 border border-slate-200 bg-white shadow-2xs"
                               title="Chỉnh sửa câu hỏi, đáp án, giải thích trực tiếp (0 token AI)"
                             >
