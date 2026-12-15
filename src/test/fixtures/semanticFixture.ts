@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { QuestionItem } from '../../types';
 import {
+  compareAiAnswerWithComputedAnswer,
   computePronunciationAnswerKeys,
   computeWordStressAnswerKeys,
   validateGraphemeSpan,
@@ -58,7 +59,7 @@ function mapping(
   variantId: string,
   word: string,
   comparisonKey: string,
-  grapheme = 'a',
+  grapheme = Array.from(word)[0],
   start = 0,
   end = 1,
   accent: 'RP' | 'GA' = 'RP'
@@ -132,9 +133,9 @@ function pronunciationInput(
       partOfSpeech: 'noun',
       options: [
         { key: 'A', word: 'alpha', grapheme: 'a', start: 0, end: 1 },
-        { key: 'B', word: 'bravo', grapheme: 'a', start: 0, end: 1 },
-        { key: 'C', word: 'charlie', grapheme: 'a', start: 0, end: 1 },
-        { key: 'D', word: 'delta', grapheme: 'a', start: 0, end: 1 },
+        { key: 'B', word: 'bravo', grapheme: 'b', start: 0, end: 1 },
+        { key: 'C', word: 'charlie', grapheme: 'c', start: 0, end: 1 },
+        { key: 'D', word: 'delta', grapheme: 'd', start: 0, end: 1 },
       ],
       ...overrides,
     },
@@ -365,8 +366,29 @@ const tests: TestCase[] = [
     },
   },
   {
+    name: 'Pronunciation: POS không khớp',
+    run: () => {
+      const input = pronunciationInput('D. delta', threePlusOnePronunciation, { partOfSpeech: 'verb' });
+      const result = validatePronunciationQuestion(input);
+      return !result.valid && result.errors.some((error) => error.code === 'POS_NOT_VERIFIED');
+    },
+  },
+  {
     name: 'Word Stress: đúng 3–1',
     run: () => validateWordStressQuestion(stressInput('D. delta', validStress)).valid,
+  },
+  {
+    name: 'Word Stress: bốn từ cùng vị trí trọng âm',
+    run: () => {
+      const catalog = stressCatalog([
+        stressRecord('a', 'alpha', 2, 1),
+        stressRecord('b', 'bravo', 2, 1),
+        stressRecord('c', 'charlie', 2, 1),
+        stressRecord('d', 'delta', 2, 1),
+      ]);
+      const result = validateWordStressQuestion(stressInput('D. delta', catalog));
+      return !result.valid && result.errors.some((error) => error.code === 'STRESS_PATTERN_NOT_3_PLUS_1');
+    },
   },
   {
     name: 'Word Stress: bốn từ không cùng số âm tiết',
@@ -392,6 +414,25 @@ const tests: TestCase[] = [
       ]);
       const result = validateWordStressQuestion(stressInput('D. delta', catalog));
       return !result.valid && result.errors.some((error) => error.code === 'STRESS_PATTERN_NOT_3_PLUS_1');
+    },
+  },
+  {
+    name: 'Word Stress: thiếu dữ liệu trọng âm',
+    run: () => {
+      const catalog = stressCatalog([
+        stressRecord('a', 'alpha', 2, 1),
+        stressRecord('b', 'bravo', 2, 1),
+        stressRecord('c', 'charlie', 2, 1),
+      ]);
+      const result = validateWordStressQuestion(stressInput('D. delta', catalog));
+      return !result.valid && result.errors.some((error) => error.code === 'SEMANTIC_DATA_MISSING');
+    },
+  },
+  {
+    name: 'Word Stress: AI khai báo sai đáp án',
+    run: () => {
+      const result = validateWordStressQuestion(stressInput('A. alpha', validStress));
+      return !result.valid && result.errors.some((error) => error.code === 'AI_ANSWER_MISMATCH');
     },
   },
   {
@@ -437,8 +478,84 @@ const tests: TestCase[] = [
     },
   },
   {
+    name: 'Word Stress: POS không khớp',
+    run: () => {
+      const input = stressInput('D. delta', validStress, { partOfSpeech: 'verb' });
+      const result = validateWordStressQuestion(input);
+      return !result.valid && result.errors.some((error) => error.code === 'POS_NOT_VERIFIED');
+    },
+  },
+  {
+    name: 'Word Stress: accent không khớp',
+    run: () => {
+      const catalog = stressCatalog([
+        stressRecord('a', 'alpha', 2, 1, 'GA'),
+        stressRecord('b', 'bravo', 2, 1, 'GA'),
+        stressRecord('c', 'charlie', 2, 1, 'GA'),
+        stressRecord('d', 'delta', 2, 2, 'GA'),
+      ]);
+      const result = validateWordStressQuestion(stressInput('D. delta', catalog));
+      return !result.valid && result.errors.some((error) => error.code === 'ACCENT_MISMATCH');
+    },
+  },
+  {
     name: 'Grapheme span: Unicode bằng code point',
-    run: () => validateGraphemeSpan('éx', 'é', 0, 1, 1).valid,
+    run: () =>
+      validateGraphemeSpan('e\u0301x', 'e\u0301', 0, 1, 1).valid &&
+      !validateGraphemeSpan('e\u0301x', 'e', 0, 1, 1).valid,
+  },
+  {
+    name: 'An toàn: validator không sửa correctAnswer',
+    run: () => {
+      const input = pronunciationInput('A. alpha', threePlusOnePronunciation);
+      const before = input.question.correctAnswer;
+      validatePronunciationQuestion(input);
+      return input.question.correctAnswer === before && before === 'A. alpha';
+    },
+  },
+  {
+    name: 'An toàn: thiếu IPA bị từ chối thay vì suy đoán',
+    run: () => {
+      const catalog = pronunciationCatalog(
+        [
+          pronunciationRecord('a', 'alpha', ''),
+          pronunciationRecord('b', 'bravo', '/æ/'),
+          pronunciationRecord('c', 'charlie', '/æ/'),
+          pronunciationRecord('d', 'delta', '/e/'),
+        ],
+        [
+          mapping('a', 'alpha', '/æ/'),
+          mapping('b', 'bravo', '/æ/'),
+          mapping('c', 'charlie', '/æ/'),
+          mapping('d', 'delta', '/e/'),
+        ]
+      );
+      const result = validatePronunciationQuestion(pronunciationInput('D. delta', catalog));
+      return !result.valid && result.errors.some((error) => error.code === 'IPA_NOT_VERIFIED');
+    },
+  },
+  {
+    name: 'An toàn: fixture synthetic bị từ chối khi không bật chế độ test',
+    run: () => {
+      const input = pronunciationInput('D. delta', threePlusOnePronunciation);
+      input.allowSyntheticFixtures = false;
+      const result = validatePronunciationQuestion(input);
+      return !result.valid && result.errors.some((error) => error.code === 'SOURCE_NOT_VERIFIED');
+    },
+  },
+  {
+    name: 'Answer comparison: đúng key',
+    run: () => {
+      const result = compareAiAnswerWithComputedAnswer('D. delta', ['D'], 1);
+      return result.matches && result.declaredKey === 'D' && result.computedKeys[0] === 'D';
+    },
+  },
+  {
+    name: 'Answer comparison: AI sai key',
+    run: () => {
+      const result = compareAiAnswerWithComputedAnswer('A. alpha', ['D'], 1);
+      return !result.matches && result.error?.code === 'AI_ANSWER_MISMATCH';
+    },
   },
   {
     name: 'Standalone computation: pronunciation',
@@ -450,11 +567,33 @@ const tests: TestCase[] = [
   },
   {
     name: 'Aggregate validator',
-    run: () =>
-      validateSemanticQuality([
+    run: () => {
+      const result = validateSemanticQuality([
         pronunciationInput('D. delta', threePlusOnePronunciation),
         stressInput('D. delta', validStress),
-      ]).valid,
+      ]);
+      return (
+        result.valid &&
+        result.errors.length === 0 &&
+        result.acceptedQuestions.length === 2 &&
+        result.rejectedQuestions.length === 0
+      );
+    },
+  },
+  {
+    name: 'Aggregate validator: accepted/rejected nhất quán',
+    run: () => {
+      const result = validateSemanticQuality([
+        pronunciationInput('D. delta', threePlusOnePronunciation),
+        stressInput('A. alpha', validStress),
+      ]);
+      return (
+        !result.valid &&
+        result.acceptedQuestions.length === 1 &&
+        result.rejectedQuestions.length === 1 &&
+        result.errors.some((error) => error.code === 'AI_ANSWER_MISMATCH')
+      );
+    },
   },
 ];
 
