@@ -23,7 +23,11 @@ import {
   setCachedExercises,
   getSavedTemplates,
 } from './utils/storage';
-import { validateAndFixMcqBalance } from './utils/mcqQuality';
+import {
+  formatStructuralQualityMessage,
+  mergeValidatedExerciseUpdate,
+  validateAndFixMcqBalance,
+} from './utils/mcqQuality';
 
 export default function App() {
   const [activeStep, setActiveStep] = useState<number>(1);
@@ -60,6 +64,7 @@ export default function App() {
   const [templateCount, setTemplateCount] = useState<number>(0);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [qualityNotice, setQualityNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setTemplateCount(getSavedTemplates().length);
@@ -68,6 +73,25 @@ export default function App() {
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  const applyStructuralQualityGate = (rawExercises: ExerciseResult[], variant: number) => {
+    const result = validateAndFixMcqBalance(rawExercises);
+    const rejectedCount = result.rejectedQuestions.length;
+
+    if (rejectedCount > 0) {
+      const message = formatStructuralQualityMessage(result.errors, rejectedCount);
+      setQualityNotice(`Đề ${variant}: ${message}`);
+    }
+
+    if (result.exercises.length === 0) {
+      throw new Error(
+        formatStructuralQualityMessage(result.errors, rejectedCount) ||
+          'Không có câu hỏi nào đạt kiểm định cấu trúc.'
+      );
+    }
+
+    return result.exercises;
   };
 
   const refreshTemplateCount = () => setTemplateCount(getSavedTemplates().length);
@@ -126,6 +150,7 @@ export default function App() {
     setIsGenerating(true);
     setGenerateError(null);
     setGeneratingStatus(null);
+    setQualityNotice(null);
 
     const materialSig = computeStringHash(
       `${rawText.trim()}__${extractedMaterial?.title || ''}__${extractedMaterial?.vocabulary?.length || 0}`
@@ -148,14 +173,31 @@ export default function App() {
       const cached = getCachedExercises(variantSig);
 
       if (cached && cached.length > 0) {
-        newSets.push({
-          id: `exam-${variant}`,
-          variantNumber: variant,
-          title: `Đề ${variant}`,
-          exercises: cached,
-          status: 'ready',
-        });
-        continue;
+        try {
+          const validatedExercises = applyStructuralQualityGate(cached, variant);
+          setCachedExercises(variantSig, validatedExercises);
+          newSets.push({
+            id: `exam-${variant}`,
+            variantNumber: variant,
+            title: `Đề ${variant}`,
+            exercises: validatedExercises,
+            status: 'ready',
+          });
+          continue;
+        } catch (err: any) {
+          if (!firstFailedError) {
+            firstFailedError = err;
+          }
+          newSets.push({
+            id: `exam-${variant}`,
+            variantNumber: variant,
+            title: `Đề ${variant}`,
+            exercises: [],
+            status: 'error',
+            errorMessage: err.message || 'Câu hỏi trong bộ nhớ đệm không đạt kiểm định cấu trúc.',
+          });
+          continue;
+        }
       }
 
       try {
@@ -185,8 +227,7 @@ export default function App() {
           throw new Error(`AI không thể tạo câu hỏi cho Đề ${variant}.`);
         }
 
-        // Cân bằng phân bổ đáp án & format (0 AI calls)
-        const { exercises: validatedExercises } = validateAndFixMcqBalance(rawExercises);
+        const validatedExercises = applyStructuralQualityGate(rawExercises, variant);
 
         // Lưu cache cho đề này
         setCachedExercises(variantSig, validatedExercises);
@@ -343,6 +384,7 @@ export default function App() {
     setIsGenerating(true);
     setGeneratingStatus(`Đang thử tạo lại Đề ${variantNumber}...`);
     setGenerateError(null);
+    setQualityNotice(null);
 
     try {
       const data = await fetchGenerateExercises({
@@ -370,7 +412,7 @@ export default function App() {
         throw new Error(`AI không thể tạo danh sách câu hỏi cho Đề ${variantNumber}.`);
       }
 
-      const { exercises: validatedExercises } = validateAndFixMcqBalance(rawExercises);
+      const validatedExercises = applyStructuralQualityGate(rawExercises, variantNumber);
 
       setExamSets((prev) =>
         prev.map((exam) =>
@@ -439,7 +481,26 @@ export default function App() {
     setIsAdjustmentModalOpen(true);
   };
 
-  const handleExerciseUpdated = (updatedExercise: ExerciseResult, summary: string) => {
+  const handleExerciseUpdated = (updatedExercise: ExerciseResult, summary: string): boolean => {
+    const originalExercise = exercises.find((exercise) => exercise.id === updatedExercise.id);
+    if (!originalExercise) {
+      showToast('Không tìm thấy bài tập gốc để áp dụng thay đổi.');
+      return false;
+    }
+
+    const updateResult = mergeValidatedExerciseUpdate(originalExercise, updatedExercise);
+    if (updateResult.rejectedCount > 0) {
+      const message = formatStructuralQualityMessage(
+        updateResult.errors,
+        updateResult.rejectedCount
+      );
+      showToast(message);
+    }
+
+    if (updateResult.acceptedCount === 0) {
+      return false;
+    }
+
     if (examSets.length > 0) {
       setExamSets((prev) =>
         prev.map((exam, idx) => {
@@ -447,16 +508,21 @@ export default function App() {
           return {
             ...exam,
             exercises: exam.exercises.map((e) =>
-              e.id === updatedExercise.id ? updatedExercise : e
+              e.id === updatedExercise.id ? updateResult.exercise : e
             ),
           };
         })
       );
     }
     setExercises((prev) =>
-      prev.map((e) => (e.id === updatedExercise.id ? updatedExercise : e))
+      prev.map((e) => (e.id === updatedExercise.id ? updateResult.exercise : e))
     );
-    showToast(`Đã cập nhật: ${summary}`);
+    showToast(
+      updateResult.rejectedCount > 0
+        ? `Đã cập nhật các câu hợp lệ; ${updateResult.rejectedCount} câu không đạt kiểm định và được giữ nguyên.`
+        : `Đã cập nhật: ${summary}`
+    );
+    return true;
   };
 
   const handleUpdateQuestion = (
@@ -599,6 +665,16 @@ export default function App() {
               </div>
             </div>
           )
+        )}
+
+        {qualityNotice && (
+          <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start space-x-2.5 shadow-xs">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold block">Đã loại câu hỏi không đạt kiểm định cấu trúc:</span>
+              <span>{qualityNotice}</span>
+            </div>
+          </div>
         )}
 
         {/* Step 1: Nguồn học liệu */}
