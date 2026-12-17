@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ExerciseResult, ExamHeaderInfo, ExerciseParameter } from '../types';
 import { generateWordDocument } from '../utils/docxExport';
+import { validateAndFixMcqBalance } from '../utils/mcqQuality';
 import { generateMatrixDocument } from '../utils/matrixExport';
 
 interface ExportWordModalProps {
@@ -58,7 +59,32 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
 
   if (!isOpen) return null;
 
+  const canExport = () => {
+    const validation = validateAndFixMcqBalance(exercises, false);
+    if (
+      validation.rejectedQuestions.length === 0 &&
+      validation.reviewQuestions.length === 0 &&
+      validation.exercises.length > 0
+    ) {
+      return true;
+    }
+
+    const messages = ['Không thể xuất: đề chưa đạt kiểm định chất lượng.'];
+    if (validation.rejectedQuestions.length > 0) {
+      messages.push(`${validation.rejectedQuestions.length} câu không hợp lệ.`);
+    }
+    if (validation.reviewQuestions.length > 0) {
+      messages.push(
+        `${validation.reviewQuestions.length} câu Pronunciation chưa đủ dữ liệu và cần giáo viên kiểm tra thủ công.`
+      );
+    }
+    alert(messages.join(' '));
+    return false;
+  };
+
   const handleDownloadDocx = async () => {
+    if (!canExport()) return;
+
     setIsExporting(true);
     try {
       const blob = await generateWordDocument(exercises, {
@@ -88,6 +114,8 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
   };
 
   const handleDownloadMatrix = async () => {
+    if (!canExport()) return;
+
     setIsExportingMatrix(true);
     try {
       const blob = await generateMatrixDocument(exercises, parameters, headerInfo);
@@ -112,6 +140,8 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
   };
 
   const handleCopyHtml = () => {
+    if (!canExport()) return;
+
     // Generate clean HTML string suitable for clipboard pasting into Word
     let html = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
     <head><meta charset='utf-8'><title>${headerInfo.testTitle}</title>
