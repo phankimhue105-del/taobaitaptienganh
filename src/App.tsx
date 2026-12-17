@@ -24,7 +24,7 @@ import {
   getSavedTemplates,
 } from './utils/storage';
 import {
-  formatStructuralQualityMessage,
+  formatQualityMessage,
   mergeValidatedExerciseUpdate,
   validateAndFixMcqBalance,
 } from './utils/mcqQuality';
@@ -78,16 +78,23 @@ export default function App() {
   const applyStructuralQualityGate = (rawExercises: ExerciseResult[], variant: number) => {
     const result = validateAndFixMcqBalance(rawExercises);
     const rejectedCount = result.rejectedQuestions.length;
+    const reviewCount = result.reviewQuestions.length;
 
-    if (rejectedCount > 0) {
-      const message = formatStructuralQualityMessage(result.errors, rejectedCount);
-      setQualityNotice(`Đề ${variant}: ${message}`);
+    if (rejectedCount > 0 || reviewCount > 0) {
+      const message = formatQualityMessage(result.errors, rejectedCount);
+      const reviewMessage = reviewCount > 0
+        ? `${reviewCount} câu Pronunciation chưa đủ dữ liệu để kiểm định ngữ nghĩa và cần giáo viên kiểm tra thủ công.`
+        : '';
+      setQualityNotice([
+        rejectedCount > 0 ? `Đề ${variant}: ${message}` : '',
+        reviewMessage ? `Đề ${variant}: ${reviewMessage}` : '',
+      ].filter(Boolean).join(' '));
     }
 
     if (result.exercises.length === 0) {
       throw new Error(
-        formatStructuralQualityMessage(result.errors, rejectedCount) ||
-          'Không có câu hỏi nào đạt kiểm định cấu trúc.'
+        formatQualityMessage(result.errors, rejectedCount) ||
+          'Không có câu hỏi nào đạt kiểm định.'
       );
     }
 
@@ -194,7 +201,7 @@ export default function App() {
             title: `Đề ${variant}`,
             exercises: [],
             status: 'error',
-            errorMessage: err.message || 'Câu hỏi trong bộ nhớ đệm không đạt kiểm định cấu trúc.',
+            errorMessage: err.message || 'Câu hỏi trong bộ nhớ đệm không đạt kiểm định chất lượng.',
           });
           continue;
         }
@@ -490,14 +497,14 @@ export default function App() {
 
     const updateResult = mergeValidatedExerciseUpdate(originalExercise, updatedExercise);
     if (updateResult.rejectedCount > 0) {
-      const message = formatStructuralQualityMessage(
+      const message = formatQualityMessage(
         updateResult.errors,
         updateResult.rejectedCount
       );
       showToast(message);
     }
 
-    if (updateResult.acceptedCount === 0) {
+    if (updateResult.acceptedCount + updateResult.reviewCount === 0) {
       return false;
     }
 
@@ -518,8 +525,8 @@ export default function App() {
       prev.map((e) => (e.id === updatedExercise.id ? updateResult.exercise : e))
     );
     showToast(
-      updateResult.rejectedCount > 0
-        ? `Đã cập nhật các câu hợp lệ; ${updateResult.rejectedCount} câu không đạt kiểm định và được giữ nguyên.`
+      updateResult.rejectedCount > 0 || updateResult.reviewCount > 0
+        ? `Đã cập nhật ${updateResult.acceptedCount} câu hợp lệ; ${updateResult.reviewCount} câu cần giáo viên kiểm tra thủ công; ${updateResult.rejectedCount} câu không hợp lệ được giữ nguyên.`
         : `Đã cập nhật: ${summary}`
     );
     return true;
@@ -671,7 +678,7 @@ export default function App() {
           <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start space-x-2.5 shadow-xs">
             <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div>
-              <span className="font-bold block">Đã loại câu hỏi không đạt kiểm định cấu trúc:</span>
+              <span className="font-bold block">Trạng thái kiểm định câu hỏi:</span>
               <span>{qualityNotice}</span>
             </div>
           </div>
