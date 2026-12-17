@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { ExerciseResult, QuestionItem } from '../types';
 import {
-  formatStructuralQualityMessage,
+  formatQualityMessage,
   validateAndFixMcqBalance,
 } from '../utils/mcqQuality';
 
@@ -96,18 +96,56 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
   const saveEditingQuestion = (exercise: ExerciseResult, originalQuestion: QuestionItem) => {
     if (!editingDraft) return;
 
+    const promptChanged = editingDraft.prompt !== originalQuestion.prompt;
+    const optionsChanged =
+      JSON.stringify(editingDraft.options) !== JSON.stringify(originalQuestion.options);
+    const semanticContentChanged =
+      promptChanged ||
+      optionsChanged ||
+      editingDraft.correctAnswer !== originalQuestion.correctAnswer;
+
+    let refreshedCandidate = originalQuestion.semanticCandidate;
+    if (promptChanged) {
+      refreshedCandidate = undefined;
+    } else if (optionsChanged && refreshedCandidate) {
+      refreshedCandidate = {
+        ...refreshedCandidate,
+        options: refreshedCandidate.options.map((candidateOption) => {
+          const draftOption = editingDraft.options?.find(
+            (option) => option.key === candidateOption.key
+          );
+          const originalOption = originalQuestion.options?.find(
+            (option) => option.key === candidateOption.key
+          );
+          if (!draftOption) return candidateOption;
+          if (draftOption.text === originalOption?.text) return candidateOption;
+          return { key: candidateOption.key, word: draftOption.text.trim() };
+        }),
+      };
+    }
+
+    const draftWithFreshSemanticState: QuestionItem = semanticContentChanged
+      ? {
+          ...editingDraft,
+          semanticCandidate: refreshedCandidate,
+          semanticValidation: undefined,
+        }
+      : editingDraft;
+
     const candidateExercise: ExerciseResult = {
       ...exercise,
       questions: exercise.questions.map((question) =>
-        question.id === originalQuestion.id ? editingDraft : question
+        question.id === originalQuestion.id ? draftWithFreshSemanticState : question
       ),
     };
     const validation = validateAndFixMcqBalance([candidateExercise], false);
-    const accepted = validation.acceptedQuestions.includes(editingDraft);
+    const validatedDraft = validation.exercises
+      .flatMap((validatedExercise) => validatedExercise.questions)
+      .find((question) => question.id === draftWithFreshSemanticState.id);
 
-    if (!accepted) {
+    if (!validatedDraft) {
       setEditError(
-        formatStructuralQualityMessage(
+        formatQualityMessage(
           validation.errors,
           validation.rejectedQuestions.length
         )
@@ -115,7 +153,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
       return;
     }
 
-    onUpdateQuestion(exercise.id, originalQuestion.id, editingDraft);
+    onUpdateQuestion(exercise.id, originalQuestion.id, validatedDraft);
     setEditingQuestionId(null);
     setEditingDraft(null);
     setEditError(null);
@@ -675,6 +713,19 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                                 }}
                               />
                             </p>
+                            {q.semanticValidation && (
+                              <p
+                                className={`text-[11px] font-semibold ${
+                                  q.semanticValidation.status === 'passed'
+                                    ? 'text-emerald-800'
+                                    : q.semanticValidation.status === 'manual_review'
+                                      ? 'text-amber-800'
+                                      : 'text-rose-700'
+                                }`}
+                              >
+                                {q.semanticValidation.message}
+                              </p>
+                            )}
                           </div>
                         )}
                       </>
