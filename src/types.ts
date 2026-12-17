@@ -1,3 +1,10 @@
+import type { SemanticQuestionCandidate } from './utils/semanticQuality';
+
+export interface SemanticValidationState {
+  status: 'passed' | 'invalid' | 'manual_review';
+  message: string;
+}
+
 export type CefrLevel = 
   | 'Pre-A1'
   | 'A1'
@@ -62,6 +69,8 @@ export interface QuestionItem {
   correctAnswer: string;
   explanation: string;
   cognitiveTag?: CognitiveLevel;
+  semanticCandidate?: SemanticQuestionCandidate;
+  semanticValidation?: SemanticValidationState;
 }
 
 export interface ExerciseResult {
