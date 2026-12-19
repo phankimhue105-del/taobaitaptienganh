@@ -5,14 +5,8 @@
  */
 
 import {
-  ExerciseResult,
   ExtractedMaterial,
-  McqReviewerFinding,
 } from '../types';
-import {
-  collectMcqReviewerInputs,
-  parseMcqReviewerFindings,
-} from './mcqReview';
 
 function getErrorText(value: unknown): string {
   if (typeof value === 'string') {
@@ -256,25 +250,6 @@ export function extractExercisesPayload(payload: unknown): unknown[] {
     if (Array.isArray(payload[key])) return payload[key];
   }
   return Array.isArray(payload.questions) ? [payload] : [];
-}
-
-export async function fetchMcqReviewerFindings(
-  exercises: ExerciseResult[]
-): Promise<McqReviewerFinding[]> {
-  const questions = collectMcqReviewerInputs(exercises);
-  if (questions.length === 0) return [];
-
-  const response = await fetchWithControlledRetry<unknown>(() =>
-    fetch('/api/review-mcq', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ questions }),
-    })
-  );
-  return parseMcqReviewerFindings(response);
 }
 
 export async function fetchAdjustExercise(payload: {
