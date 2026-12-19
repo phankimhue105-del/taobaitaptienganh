@@ -23,15 +23,6 @@ import {
   Layers,
 } from 'lucide-react';
 import { ExerciseResult, QuestionItem } from '../types';
-import {
-  getExerciseExportBlockers,
-  formatQualityMessage,
-  validateAndFixMcqBalance,
-} from '../utils/mcqQuality';
-import {
-  getCurrentMcqValidation,
-  isReviewableSingleAnswerMcq,
-} from '../utils/mcqReview';
 
 /**
  * Chuẩn hóa các dạng đánh dấu gạch chân (<u>, >>word<<, >word<) thành HTML <u> an toàn
@@ -63,7 +54,6 @@ interface ExercisePreviewProps {
     questionId: string,
     updated: Partial<QuestionItem>
   ) => void | Promise<void>;
-  onApproveMcqQuestion: (exerciseId: string, questionId: string) => void;
   onUpdateExercise?: (exerciseId: string, updated: Partial<ExerciseResult>) => void;
   onExportWord: () => void;
   /** Lưu mẫu cấu hình (0 AI calls) */
@@ -80,7 +70,6 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
   onComplete,
   onOpenAdjustment,
   onUpdateQuestion,
-  onApproveMcqQuestion,
   onUpdateExercise,
   onExportWord,
   onSaveTemplate,
@@ -110,88 +99,13 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
   ) => {
     if (!editingDraft) return;
 
-    const promptChanged = editingDraft.prompt !== originalQuestion.prompt;
-    const optionsChanged =
-      JSON.stringify(editingDraft.options) !== JSON.stringify(originalQuestion.options);
-    const semanticContentChanged =
-      promptChanged ||
-      optionsChanged ||
-      editingDraft.correctAnswer !== originalQuestion.correctAnswer ||
-      editingDraft.explanation !== originalQuestion.explanation;
-
-    let refreshedCandidate = originalQuestion.semanticCandidate;
-    if (promptChanged) {
-      refreshedCandidate = undefined;
-    } else if (optionsChanged && refreshedCandidate) {
-      refreshedCandidate = {
-        ...refreshedCandidate,
-        options: refreshedCandidate.options.map((candidateOption) => {
-          const draftOption = editingDraft.options?.find(
-            (option) =>
-              (candidateOption.optionId &&
-                option.id === candidateOption.optionId) ||
-              option.key === candidateOption.key
-          );
-          const originalOption = originalQuestion.options?.find(
-            (option) =>
-              (candidateOption.optionId &&
-                option.id === candidateOption.optionId) ||
-              option.key === candidateOption.key
-          );
-          if (!draftOption) return candidateOption;
-          if (draftOption.text === originalOption?.text) {
-            return { ...candidateOption, key: draftOption.key };
-          }
-          return {
-            ...candidateOption,
-            key: draftOption.key,
-            word: draftOption.text.trim(),
-          };
-        }),
-      };
-    }
-
-    const draftWithFreshSemanticState: QuestionItem = semanticContentChanged
-      ? {
-          ...editingDraft,
-          semanticCandidate: refreshedCandidate,
-          semanticValidation: undefined,
-          mcqValidation: undefined,
-        }
-      : editingDraft;
-
-    const candidateExercise: ExerciseResult = {
-      ...exercise,
-      questions: exercise.questions.map((question) =>
-        question.id === originalQuestion.id ? draftWithFreshSemanticState : question
-      ),
-    };
-    const validation = validateAndFixMcqBalance([candidateExercise], false);
-    const validatedDraft = validation.exercises
-      .flatMap((validatedExercise) => validatedExercise.questions)
-      .find((question) => question.id === draftWithFreshSemanticState.id);
-
-    if (!validatedDraft) {
-      setEditError(
-        formatQualityMessage(
-          validation.errors,
-          validation.rejectedQuestions.length
-        )
-      );
-      return;
-    }
-
-    await onUpdateQuestion(exercise.id, originalQuestion.id, validatedDraft);
+    await onUpdateQuestion(exercise.id, originalQuestion.id, editingDraft);
     setEditingQuestionId(null);
     setEditingDraft(null);
     setEditError(null);
   };
 
   const copyAsPlainText = () => {
-    if (!canExportExam()) {
-      alert('Không thể sao chép đề: có câu REJECT hoặc REVIEW_REQUIRED.');
-      return;
-    }
     let output = '';
     exercises.forEach((ex) => {
       output += `=====================================\n`;
@@ -227,18 +141,9 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
   };
 
   const handlePrint = () => {
-    if (!canExportExam()) {
-      alert('Không thể in đề: có câu REJECT hoặc REVIEW_REQUIRED.');
-      return;
-    }
     window.print();
   };
 
-  const exportBlockers = getExerciseExportBlockers(exercises);
-  const canExportExam = () =>
-    exercises.length > 0 &&
-    exportBlockers.rejectedCount === 0 &&
-    exportBlockers.reviewCount === 0;
   const canOpenWordExport = exercises.length > 0;
 
   return (
@@ -535,12 +440,6 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
             {/* Questions List */}
             <div className="space-y-4 pt-1">
               {ex.questions.map((q) => {
-                const mcqValidation = isReviewableSingleAnswerMcq(ex)
-                  ? getCurrentMcqValidation(ex, q)
-                  : undefined;
-                const answerVerified =
-                  mcqValidation?.status === 'PASS' ||
-                  q.semanticValidation?.status === 'passed';
                 const isEditing = editingQuestionId === q.id;
                 const draft = isEditing && editingDraft ? editingDraft : q;
 
@@ -704,20 +603,6 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                               }}
                             />
                           </div>
-                          {mcqValidation && (
-                            <span
-                              className={`shrink-0 rounded px-2 py-1 text-[10px] font-bold ${
-                                mcqValidation.status === 'PASS'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : mcqValidation.status === 'REJECT'
-                                    ? 'bg-rose-100 text-rose-800'
-                                    : 'bg-amber-100 text-amber-900'
-                              }`}
-                            >
-                              {mcqValidation.status}
-                            </span>
-                          )}
-
                           {/* Quick Edit Trigger */}
                           <div className="opacity-0 group-hover:opacity-100 transition flex items-center space-x-1">
                             <button
@@ -745,7 +630,6 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                             {q.options.map((opt) => {
                               const isCorrect =
                                 viewMode === 'teacher' &&
-                                answerVerified &&
                                 (q.correctAnswer.startsWith(opt.key) ||
                                   q.correctAnswer.includes(` ${opt.key}.`) ||
                                   q.correctAnswer === opt.key);
@@ -783,9 +667,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                           <div className="mt-2.5 p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/80 text-xs space-y-1">
                             <div className="flex items-center space-x-2">
                               <span className="font-extrabold text-emerald-800">
-                                {answerVerified
-                                  ? `Đáp án đã kiểm định: ${q.correctAnswer}`
-                                  : `Đáp án khai báo, chưa xác minh: ${q.correctAnswer}`}
+                                {`Đáp án: ${q.correctAnswer}`}
                               </span>
                               {q.cognitiveTag && (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
@@ -801,73 +683,6 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                                 }}
                               />
                             </p>
-                            {q.semanticValidation && (
-                              <p
-                                className={`text-[11px] font-semibold ${
-                                  q.semanticValidation.status === 'passed'
-                                    ? 'text-emerald-800'
-                                    : q.semanticValidation.status === 'manual_review'
-                                      ? 'text-amber-800'
-                                      : 'text-rose-700'
-                                }`}
-                              >
-                                {q.semanticValidation.message}
-                              </p>
-                            )}
-                            {mcqValidation && (
-                              <div
-                                className={`rounded-md border p-2 text-[11px] ${
-                                  mcqValidation.status === 'PASS'
-                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                    : mcqValidation.status === 'REJECT'
-                                      ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                      : 'border-amber-200 bg-amber-50 text-amber-900'
-                                }`}
-                              >
-                                <strong>MCQ: {mcqValidation.status}</strong>
-                                <p>{mcqValidation.message}</p>
-                                {mcqValidation.reviewerFinding && (
-                                  <div className="space-y-0.5">
-                                    <p>
-                                      Clarity: {mcqValidation.reviewerFinding.clarity}.{' '}
-                                      {mcqValidation.reviewerFinding.clarityEvidence}
-                                    </p>
-                                    <p>
-                                      English: {mcqValidation.reviewerFinding.languageQuality}.{' '}
-                                      {mcqValidation.reviewerFinding.languageEvidence}
-                                    </p>
-                                    {mcqValidation.reviewerFinding.languageFindings.map(
-                                      (finding) => <p key={finding}>{finding}</p>
-                                    )}
-                                    <p>
-                                      CEFR: {mcqValidation.reviewerFinding.cefrFit}.{' '}
-                                      {mcqValidation.reviewerFinding.cefrEvidence}
-                                    </p>
-                                    <p>
-                                      Evidence summary: {mcqValidation.reviewerFinding.evidenceSummary}
-                                    </p>
-                                  </div>
-                                )}
-                                {mcqValidation.optionAnalyses?.map((analysis) => (
-                                  <p key={analysis.key}>
-                                    {analysis.key} — {analysis.judgment}: {analysis.rationale}
-                                    {` Option fit: ${analysis.fit}. ${analysis.fitEvidence}`}
-                                    {analysis.evidence ? ` Bằng chứng: ${analysis.evidence}` : ''}
-                                  </p>
-                                ))}
-                                {mcqValidation.status !== 'PASS' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onApproveMcqQuestion(ex.id, q.id)
-                                    }
-                                    className="mt-1 rounded bg-white px-2 py-1 font-semibold text-slate-700 border border-current"
-                                  >
-                                    Giáo viên đã tự kiểm tra — xác nhận PASS
-                                  </button>
-                                )}
-                              </div>
-                            )}
                           </div>
                         )}
                       </>
@@ -894,12 +709,6 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                 </span>
                 <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
                   {ex.questions.map((q) => {
-                    const validation = isReviewableSingleAnswerMcq(ex)
-                      ? getCurrentMcqValidation(ex, q)
-                      : undefined;
-                    const answerVerified =
-                      validation?.status === 'PASS' ||
-                      q.semanticValidation?.status === 'passed';
                     return (
                       <div
                         key={q.number}
@@ -909,9 +718,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                           C.{q.number}
                         </span>
                         <span
-                          className={`font-bold block truncate ${
-                            answerVerified ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
+                          className="font-bold block truncate text-emerald-700"
                         >
                           {q.correctAnswer.split('.')[0] || q.correctAnswer}
                         </span>
@@ -966,7 +773,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
             disabled={!canOpenWordExport}
             title={
               canOpenWordExport
-                ? 'Mở xuất Word; REVIEW_REQUIRED vẫn được xuất và câu REJECT sẽ bị loại'
+                ? 'Mở xuất Word'
                 : 'Chưa có câu hỏi để xuất'
             }
             className={`flex items-center space-x-2 px-6 py-2 rounded-xl text-xs font-extrabold text-white transition shadow-lg ${
