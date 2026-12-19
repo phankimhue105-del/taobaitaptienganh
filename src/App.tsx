@@ -127,7 +127,7 @@ export default function App() {
       );
       const reviewMessage =
         reviewCount > 0
-          ? `${reviewCount} câu cần giáo viên kiểm tra hoặc reviewer chạy lại (REVIEW_REQUIRED).`
+          ? `${reviewCount} câu REVIEW_REQUIRED do thiếu dữ liệu xác minh hoặc còn mơ hồ; cần giáo viên kiểm tra.`
           : '';
       const reviewerMessage = reviewerError
         ? `AI reviewer lỗi: ${reviewerError}.`
@@ -140,13 +140,6 @@ export default function App() {
         ]
           .filter(Boolean)
           .join(' ')
-      );
-    }
-
-    if (result.exercises.length === 0) {
-      throw new Error(
-        formatQualityMessage(result.errors, rejectedCount) ||
-          'Không có câu hỏi nào đạt kiểm định.'
       );
     }
 
@@ -166,48 +159,83 @@ export default function App() {
       completedExercises = [];
     }
 
-    if (completedExercises.length === parameters.length && completedExercises.length > 0) {
-      const validated = await applyIndependentQualityGate(
-        invalidateMcqReviewerFindings(completedExercises),
-        variant
-      );
-      if (validated.length !== parameters.length) {
-        setCachedExercises(variantSignature, []);
-        throw new Error('Dữ liệu cache không còn đủ dạng bài sau khi kiểm định chất lượng.');
-      }
-      setCachedExercises(variantSignature, validated);
-      return validated;
+    const cachedExerciseIds = completedExercises.map((exercise) => exercise.id);
+    let validatedCacheById = new Map<string, ExerciseResult>();
+    if (completedExercises.length > 0) {
+      const validatedCache = await applyIndependentQualityGate(completedExercises, variant, false);
+      validatedCacheById = new Map(validatedCache.map((exercise) => [exercise.id, exercise]));
     }
 
-    for (let index = completedExercises.length; index < parameters.length; index++) {
+    const hasRejectedQuestion = (exercise: ExerciseResult) =>
+      exercise.questions.some(
+        (question) =>
+          question.mcqValidation?.status === 'REJECT' ||
+          question.semanticValidation?.status === 'invalid'
+      );
+
+    const generateValidatedExercise = async (
+      parameter: ExerciseParameter
+    ): Promise<ExerciseResult> => {
+      let lastError: Error | undefined;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const data = await fetchGenerateExercises({
+          rawMaterial: rawText,
+          extractedData: extractedMaterial,
+          parameters: [parameter],
+          examVariant: variant,
+          totalExams: totalVariants,
+        });
+        const rawExercises = extractExercisesPayload(data);
+        if (rawExercises.length !== 1) {
+          throw new Error(
+            `AI cần trả về đúng một dạng bài cho "${parameter.exerciseType}", nhưng nhận được ${rawExercises.length}.`
+          );
+        }
+
+        const validated = await applyIndependentQualityGate(rawExercises, variant);
+        const candidate = validated[0];
+        if (
+          candidate &&
+          candidate.questions.length === parameter.questionCount &&
+          !hasRejectedQuestion(candidate)
+        ) {
+          return candidate;
+        }
+
+        if (
+          candidate &&
+          attempt === 1 &&
+          candidate.questions.length === parameter.questionCount
+        ) {
+          return candidate;
+        }
+        lastError = new Error(
+          candidate
+            ? `Dạng bài "${parameter.exerciseType}" còn câu REJECT hoặc thiếu câu sau khi tạo lại.`
+            : `Dạng bài "${parameter.exerciseType}" không có câu nào đạt kiểm định cấu trúc.`
+        );
+      }
+
+      throw lastError || new Error(`Không thể tạo dạng bài "${parameter.exerciseType}".`);
+    };
+
+    const validatedExercises: ExerciseResult[] = [];
+    for (let index = 0; index < parameters.length; index++) {
       const parameter = parameters[index];
       onProgress?.(index + 1, parameters.length);
-      const data = await fetchGenerateExercises({
-        rawMaterial: rawText,
-        extractedData: extractedMaterial,
-        parameters: [parameter],
-        examVariant: variant,
-        totalExams: totalVariants,
-      });
-      const rawExercises = extractExercisesPayload(data);
-      if (rawExercises.length !== 1) {
-        throw new Error(
-          `AI cần trả về đúng một dạng bài cho "${parameter.exerciseType}", nhưng nhận được ${rawExercises.length}.`
-        );
-      }
-
-      const validated = await applyIndependentQualityGate(rawExercises, variant);
-      if (validated.length !== 1) {
-        throw new Error(
-          `Dạng bài "${parameter.exerciseType}" không có kết quả nào đạt kiểm định chất lượng.`
-        );
-      }
-
-      completedExercises = [...completedExercises, validated[0]];
-      setCachedExercises(variantSignature, completedExercises);
+      const cached = validatedCacheById.get(cachedExerciseIds[index] || '');
+      const cacheIsUsable =
+        cached &&
+        cached.questions.length === parameter.questionCount &&
+        !hasRejectedQuestion(cached);
+      const exercise = cacheIsUsable
+        ? cached
+        : await generateValidatedExercise(parameter);
+      validatedExercises.push(exercise);
+      setCachedExercises(variantSignature, validatedExercises);
     }
 
-    return completedExercises;
+    return validatedExercises;
   };
 
   const handleResetAll = () => {
