@@ -15,6 +15,7 @@ import {
   convertInchesToTwip,
 } from 'docx';
 import { ExerciseResult, ExamHeaderInfo } from '../types';
+import { parseCorrectKey, validateExerciseData } from './mcqQuality';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants – chuẩn định dạng Bộ GD&ĐT
@@ -114,9 +115,9 @@ function para(
   children: TextRun[],
   opts: {
     spacing?: { line?: number; before?: number; after?: number };
-    alignment?: AlignmentType;
+    alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
     indent?: { left?: number; firstLine?: number };
-    heading?: HeadingLevel;
+    heading?: (typeof HeadingLevel)[keyof typeof HeadingLevel];
     shading?: { fill: string };
     borderLeft?: { color: string; size: number };
   } = {}
@@ -152,6 +153,14 @@ function getOptionLayout(
   return 'stacked';
 }
 
+function getAnswerLabel(
+  exercise: ExerciseResult,
+  question: ExerciseResult['questions'][number]
+): string {
+  if (exercise.format === 'open_ended') return question.correctAnswer;
+  return parseCorrectKey(question.correctAnswer) || question.correctAnswer;
+}
+
 /** Indent trái khoảng cách phù hợp cho phương án */
 const OPTION_INDENT = { left: convertInchesToTwip(0.4) };
 
@@ -166,10 +175,63 @@ export interface DocxExportOptions {
   headerInfo: ExamHeaderInfo;
 }
 
+export interface WordExportPlan {
+  exercises: ExerciseResult[];
+  rejectedQuestionLabels: string[];
+  reviewQuestionLabels: string[];
+}
+
+export function prepareWordExport(exercises: ExerciseResult[]): WordExportPlan {
+  const validation = validateExerciseData(exercises, false);
+  const rejectedReferences = new Set(validation.rejectedQuestions);
+  const rejectedIds = new Set(
+    validation.rejectedQuestions.flatMap((question) => {
+      if (!question || typeof question !== 'object' || !('id' in question)) return [];
+      const id = (question as { id?: unknown }).id;
+      return typeof id === 'string' ? [id] : [];
+    })
+  );
+  const reviewIds = new Set(validation.reviewQuestions.map((question) => question.id));
+  const rejectedQuestionLabels: string[] = [];
+  const reviewQuestionLabels: string[] = [];
+
+  const filteredExercises = exercises
+    .map((exercise, exerciseIndex) => {
+      const questions = exercise.questions.filter((question, questionIndex) => {
+        const rejected =
+          rejectedReferences.has(question) || rejectedIds.has(question.id);
+        const label = `${exercise.title || `Bài ${exerciseIndex + 1}`} – Câu ${
+          question.number || questionIndex + 1
+        }`;
+
+        if (rejected) {
+          rejectedQuestionLabels.push(label);
+          return false;
+        }
+        if (reviewIds.has(question.id)) reviewQuestionLabels.push(label);
+        return true;
+      });
+
+      return { ...exercise, questions };
+    })
+    .filter((exercise) => exercise.questions.length > 0);
+
+  return {
+    exercises: filteredExercises,
+    rejectedQuestionLabels,
+    reviewQuestionLabels,
+  };
+}
+
 export async function generateWordDocument(
   exercises: ExerciseResult[],
   options: DocxExportOptions
 ): Promise<Blob> {
+  const exportPlan = prepareWordExport(exercises);
+  if (exportPlan.exercises.length === 0) {
+    throw new Error('Không còn câu hỏi hợp lệ để xuất sau khi loại các câu REJECT.');
+  }
+  exercises = exportPlan.exercises;
   const { headerInfo, includeAnswerKey, includeExplanations, includeAudioScript } = options;
 
   const docChildren: any[] = [];
@@ -415,10 +477,7 @@ export async function generateWordDocument(
                 alignment: AlignmentType.CENTER,
                 spacing: { line: LINE_SPACING },
                 children: [
-                  tr(
-                    `${q.correctAnswer.includes('.') ? q.correctAnswer.split('.')[0] : q.correctAnswer}`,
-                    { bold: true, size: SIZE_BODY, color: '059669' }
-                  ),
+                  tr(getAnswerLabel(ex, q), { bold: true, size: SIZE_BODY, color: '059669' }),
                 ],
               }),
             ],
@@ -442,7 +501,7 @@ export async function generateWordDocument(
             para(
               [
                 tr(`Câu ${q.number}: `, { bold: true, size: SIZE_BODY }),
-                tr(`${q.correctAnswer} `, { bold: true, color: '059669', size: SIZE_BODY }),
+                tr(`${getAnswerLabel(ex, q)} `, { bold: true, color: '059669', size: SIZE_BODY }),
                 tr(`— ${q.explanation}`, { italics: true, size: SIZE_BODY, color: '374151' }),
               ],
               { spacing: { line: LINE_SPACING, before: 40, after: 40 } }
