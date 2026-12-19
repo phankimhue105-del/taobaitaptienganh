@@ -116,7 +116,8 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
     const semanticContentChanged =
       promptChanged ||
       optionsChanged ||
-      editingDraft.correctAnswer !== originalQuestion.correctAnswer;
+      editingDraft.correctAnswer !== originalQuestion.correctAnswer ||
+      editingDraft.explanation !== originalQuestion.explanation;
 
     let refreshedCandidate = originalQuestion.semanticCandidate;
     if (promptChanged) {
@@ -126,14 +127,26 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
         ...refreshedCandidate,
         options: refreshedCandidate.options.map((candidateOption) => {
           const draftOption = editingDraft.options?.find(
-            (option) => option.key === candidateOption.key
+            (option) =>
+              (candidateOption.optionId &&
+                option.id === candidateOption.optionId) ||
+              option.key === candidateOption.key
           );
           const originalOption = originalQuestion.options?.find(
-            (option) => option.key === candidateOption.key
+            (option) =>
+              (candidateOption.optionId &&
+                option.id === candidateOption.optionId) ||
+              option.key === candidateOption.key
           );
           if (!draftOption) return candidateOption;
-          if (draftOption.text === originalOption?.text) return candidateOption;
-          return { key: candidateOption.key, word: draftOption.text.trim() };
+          if (draftOption.text === originalOption?.text) {
+            return { ...candidateOption, key: draftOption.key };
+          }
+          return {
+            ...candidateOption,
+            key: draftOption.key,
+            word: draftOption.text.trim(),
+          };
         }),
       };
     }
@@ -592,7 +605,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
                             </label>
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {draft.options.map((opt) => (
-                                <div key={opt.key} className="flex items-center space-x-1.5">
+                                <div key={opt.id || opt.key} className="flex items-center space-x-1.5">
                                   <span className="font-bold text-xs text-blue-800 w-5 text-right shrink-0">
                                     {opt.key}.
                                   </span>
@@ -738,7 +751,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
 
                               return (
                                 <div
-                                  key={opt.key}
+                                  key={opt.id || opt.key}
                                   className={`p-2 rounded-lg border transition ${
                                     isCorrect
                                       ? 'bg-emerald-50 border-emerald-300 font-bold text-emerald-800'
