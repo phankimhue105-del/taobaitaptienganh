@@ -244,6 +244,33 @@ const tests: Array<{ name: string; run: () => boolean }> = [
     },
   },
   {
+    name: 'Integration: AI adjustment hợp lệ được giữ và kiểm định lại',
+    run: () => {
+      const original = makeWordStressExercise();
+      const adjusted = makeWordStressExercise();
+      const reorderedWords = ['interact', 'concentrate', 'recognise', 'cultivate'];
+      adjusted.questions[0].options = reorderedWords.map((word, index) => ({
+        key: String.fromCharCode(65 + index),
+        text: word,
+      }));
+      adjusted.questions[0].correctAnswer = 'A. interact';
+      adjusted.questions[0].semanticCandidate = {
+        ...adjusted.questions[0].semanticCandidate!,
+        options: reorderedWords.map((word, index) => ({
+          key: String.fromCharCode(65 + index),
+          word,
+        })),
+      };
+      adjusted.questions[0].explanation = 'Updated by AI adjustment.';
+      const result = mergeValidatedExerciseUpdate(original, adjusted);
+      return (
+        result.acceptedCount === 1 &&
+        result.exercise.questions[0].explanation === 'Updated by AI adjustment.' &&
+        result.exercise.questions[0].semanticValidation?.status === 'passed'
+      );
+    },
+  },
+  {
     name: 'Integration: Pronunciation thiếu mapping cần kiểm tra thủ công, không PASS',
     run: () => {
       const question: QuestionItem = {
