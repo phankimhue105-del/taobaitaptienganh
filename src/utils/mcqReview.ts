@@ -8,6 +8,7 @@ import type {
   QuestionItem,
 } from '../types';
 import { CEFR_LEVELS } from '../types.js';
+import { VERIFIED_DATASET_VERSION } from '../data/verifiedPronunciationCatalog';
 
 export interface McqReviewerInput {
   exerciseId: string;
@@ -155,6 +156,16 @@ export function getMcqReviewFingerprint(
     question.number,
     question.prompt,
     question.options?.map((option) => [option.key, option.text]) || [],
+    question.options?.map((option) => option.id || '') || [],
+    question.semanticCandidate
+      ? {
+          ...question.semanticCandidate,
+          options: question.semanticCandidate.options.map((option) => ({
+            ...option,
+          })),
+        }
+      : null,
+    question.semanticCandidate ? VERIFIED_DATASET_VERSION : '',
     question.correctAnswer,
     question.explanation,
   ]);
@@ -197,7 +208,13 @@ export function collectMcqReviewerInputs(
   return exercises.flatMap((exercise) => {
     if (!isReviewableSingleAnswerMcq(exercise)) return [];
     return exercise.questions
-      .filter((question) => question.options && question.options.length > 0)
+      .filter(
+        (question) =>
+          question.options &&
+          question.options.length > 0 &&
+          question.mcqValidation?.contentFingerprint !==
+            getMcqReviewFingerprint(exercise, question)
+      )
       .map((question) => ({
         exerciseId: exercise.id,
         questionId: question.id,
@@ -311,7 +328,6 @@ function evaluateFinding(
   if (
     finding.languageQuality === 'errors_found' ||
     finding.cefrFit === 'inappropriate' ||
-    finding.clarity === 'ambiguous' ||
     finding.optionAnalyses.some((analysis) => analysis.fit === 'does_not_fit') ||
     independentlyCorrectKeys.length !== 1
   ) {
@@ -394,6 +410,13 @@ export function applyMcqReviewerFindings(
             finding.exerciseId === exercise.id &&
             finding.questionId === question.id
         );
+        if (
+          matchingFindings.length === 0 &&
+          question.mcqValidation?.contentFingerprint ===
+            getMcqReviewFingerprint(exercise, question)
+        ) {
+          return question;
+        }
         const validation =
           matchingFindings.length === 1
             ? evaluateFinding(exercise, question, matchingFindings[0])
