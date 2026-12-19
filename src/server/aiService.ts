@@ -37,7 +37,12 @@ Mục tiêu cốt lõi của bạn là:
 ### 3.3. Quy tắc nội dung đặc thù
 - Kỹ năng Nghe (Listening): Bắt buộc cung cấp nội dung câu hỏi và Audio Script (Lời dẫn đầy đủ, tự nhiên, đánh dấu từ khóa dẫn đến câu trả lời).
 - Đọc hiểu: Cung cấp đoạn văn ngắn (Reading passage) phù hợp độ dài và CEFR nếu dạng bài là Đọc hiểu (Reading Comprehension).
-- Đáp án: Luôn kèm theo bảng đáp án (Answer Key) và giải thích sư phạm chi tiết cho từng câu (chỉ rõ tại sao đáp án này đúng và các phương án nhiễu sai ở điểm nào).`;
+- Đáp án: Luôn kèm theo bảng đáp án (Answer Key) và giải thích sư phạm chi tiết cho từng câu (chỉ rõ tại sao đáp án này đúng và các phương án nhiễu sai ở điểm nào).
+
+## 4. Định dạng phản hồi
+- Khi yêu cầu đầu ra JSON, chỉ trả về một giá trị JSON hoàn chỉnh, đúng cấu trúc được nêu trong yêu cầu.
+- Không thêm Markdown, code fence, lời dẫn, lời giải thích bên ngoài JSON hoặc dấu phẩy thừa.
+- Giữ nguyên toàn bộ nội dung, câu hỏi, phương án và đáp án; không bỏ bớt dữ liệu để sửa định dạng.`;
 
 export const EXTRACTION_SYSTEM_INSTRUCTION = `# Chuyên gia Ngôn ngữ & Sư phạm Tiếng Anh (ELT Pedagogical Specialist)
 
@@ -52,7 +57,8 @@ Phân tích nguồn học liệu đầu vào (văn bản thô, trích xuất Wor
 ## Yêu cầu chất lượng
 - Tuyệt đối bám sát ngữ liệu cung cấp, không tự ý thêm kiến thức ngoài phạm vi học liệu.
 - Giữ nguyên tính chính xác thuật ngữ và chính tả tiếng Anh.
-- Trả về kết quả JSON chuẩn xác theo đúng cấu trúc yêu cầu.`;
+- Trả về duy nhất một giá trị JSON chuẩn xác theo đúng cấu trúc yêu cầu.
+- Không thêm Markdown, code fence, lời dẫn hoặc giải thích bên ngoài JSON; không dùng dấu phẩy thừa.`;
 
 /**
  * Lấy mã định danh model Gemini được cấu hình cho server.
@@ -301,13 +307,14 @@ export async function extractMaterialsService(params: ExtractMaterialsParams) {
   const promptStartedAt = Date.now();
   const extractionPrompt = `
 Hãy phân tích nguồn học liệu sau và trích xuất thông tin sư phạm theo định dạng JSON chuẩn:
+Chỉ trả về một object JSON hoàn chỉnh đúng các trường bên dưới. Không thêm Markdown, code fence, lời dẫn hay giải thích bên ngoài JSON. Không dùng dấu phẩy thừa và không bỏ bớt dữ liệu để sửa cú pháp.
 ${combinedInput ? `\n"""\n${combinedInput}\n"""` : ''}
 
 Yêu cầu xuất ra JSON với các trường:
 {
   "title": "Tên chủ đề hoặc bài học",
   "summary": "Tóm tắt ngắn gọn nội dung học liệu",
-  "cefrRecommended": "Pre-A1" | "A1" | "A1+" | "A2" | "A2+" | "B1" | "B1+" | "B2" | "B2+" | "C1" | "C1+" | "C2",
+  "cefrRecommended": "B1",
   "vocabulary": [
     {
       "term": "từ hoặc cụm từ tiếng Anh",
@@ -351,20 +358,25 @@ Yêu cầu xuất ra JSON với các trường:
   );
 
   const responseParseStartedAt = Date.now();
-  const resultText = response.text || '{}';
+  const resultText = response.text || '';
+  const responseDiagnostics = getGeminiResponseDiagnostics(response);
   if (!resultText.trim()) {
     throw new Error('Gemini không trả về dữ liệu phân tích học liệu. Vui lòng thử lại.');
   }
 
   let parsedData: any;
   try {
-    parsedData = JSON.parse(extractJsonFromText(resultText));
+    parsedData = parseGeminiJsonResponse(
+      resultText,
+      'phân tích học liệu',
+      responseDiagnostics
+    );
   } catch (parseErr: any) {
     console.error(
       `[aiService] stage=extract_response_parse event=failed elapsed_ms=${Date.now() - responseParseStartedAt}`,
       parseErr?.message
     );
-    throw new Error('Dữ liệu phân tích từ Gemini không đúng định dạng JSON. Vui lòng thử lại.');
+    throw parseErr;
   }
   console.info(
     `[aiService] stage=extract_response_parse event=complete elapsed_ms=${Date.now() - responseParseStartedAt}`
@@ -413,7 +425,111 @@ export function extractJsonFromText(raw: string): string {
     text = text.substring(firstBrace, lastBrace + 1);
   }
 
-  return text.trim() || '{}';
+  return text.trim();
+}
+
+interface GeminiResponseDiagnostics {
+  finishReason?: string;
+  promptTokenCount?: number;
+  candidatesTokenCount?: number;
+  totalTokenCount?: number;
+}
+
+function redactDiagnosticSnippet(value: string): string {
+  return value
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_API_KEY]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, '[REDACTED_TOKEN]')
+    .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, '[REDACTED_EMAIL]')
+    .replace(/\b\+?\d[\d\s().-]{7,}\d\b/g, '[REDACTED_PHONE]');
+}
+
+function getGeminiResponseDiagnostics(
+  response: GeminiGenerateResponse
+): GeminiResponseDiagnostics {
+  return {
+    finishReason: response.candidates?.[0]?.finishReason,
+    promptTokenCount: response.usageMetadata?.promptTokenCount,
+    candidatesTokenCount: response.usageMetadata?.candidatesTokenCount,
+    totalTokenCount: response.usageMetadata?.totalTokenCount,
+  };
+}
+
+function logGeminiResponseDiagnostics(
+  stage: string,
+  diagnostics: GeminiResponseDiagnostics
+): void {
+  console.info(`[aiService] stage=${stage} event=gemini_response_metadata`, diagnostics);
+}
+
+function removeTrailingCommas(json: string): string {
+  let result = '';
+  let insideString = false;
+  let escaped = false;
+
+  for (let index = 0; index < json.length; index++) {
+    const character = json[index];
+
+    if (insideString) {
+      result += character;
+      if (escaped) {
+        escaped = false;
+      } else if (character === '\\') {
+        escaped = true;
+      } else if (character === '"') {
+        insideString = false;
+      }
+      continue;
+    }
+
+    if (character === '"') {
+      insideString = true;
+      result += character;
+      continue;
+    }
+
+    if (character === ',') {
+      let nextIndex = index + 1;
+      while (nextIndex < json.length && /\s/.test(json[nextIndex])) {
+        nextIndex++;
+      }
+      if (json[nextIndex] === '}' || json[nextIndex] === ']') {
+        continue;
+      }
+    }
+
+    result += character;
+  }
+
+  return result;
+}
+
+export function parseGeminiJsonResponse(
+  rawResponse: string,
+  operation: string,
+  diagnostics: GeminiResponseDiagnostics = {}
+): unknown {
+  const candidate = extractJsonFromText(rawResponse);
+  const repaired = removeTrailingCommas(candidate);
+
+  try {
+    return JSON.parse(repaired);
+  } catch (parseError: unknown) {
+    const parseMessage =
+      parseError instanceof Error ? parseError.message : String(parseError);
+    const snippetLength = Math.min(160, Math.floor(rawResponse.length / 3));
+    console.error(`[aiService] event=invalid_gemini_json operation=${operation}`, {
+      parseError: parseMessage,
+      rawResponseLength: rawResponse.length,
+      rawResponseStart: redactDiagnosticSnippet(rawResponse.slice(0, snippetLength)),
+      rawResponseEnd: redactDiagnosticSnippet(
+        snippetLength > 0 ? rawResponse.slice(-snippetLength) : ''
+      ),
+      ...diagnostics,
+    });
+    throw new Error(
+      `Gemini trả về JSON không hợp lệ khi ${operation}. Đoạn chẩn đoán đã được ghi an toàn trong log máy chủ. Chi tiết: ${parseMessage}`
+    );
+  }
 }
 
 /**
@@ -569,6 +685,7 @@ async function generateContentWithBoundedRetry(
           },
         },
       });
+      logGeminiResponseDiagnostics(stage, getGeminiResponseDiagnostics(response));
       console.info(
         `[aiService] stage=${stage} event=gemini_attempt_success attempt=${attempt + 1} elapsed_ms=${Date.now() - attemptStartedAt}`
       );
@@ -671,6 +788,7 @@ QUY TẮC BẮT BUỘC VỀ HÌNH THỨC:
 7. Nếu là bài Đọc hiểu: Cung cấp đoạn văn "readingPassage" bằng tiếng Anh chuẩn phù hợp với CEFR. KHÔNG tô màu nền cho đoạn văn.
 8. Nếu là bài Nghe: Cung cấp đoạn transcript "audioScript" tự nhiên, kèm speaker cues và đánh dấu từ khóa dẫn đến đáp án.
 9. Mỗi câu hỏi phải có "correctAnswer" và "explanation" (giải thích sư phạm rõ ràng, chỉ rõ tại sao đúng và phương án nhiễu sai ở đâu).
+Chỉ trả về một object JSON hoàn chỉnh có key gốc "exercises" chứa danh sách bài tập theo đúng schema bên dưới. Không thêm Markdown, code fence, lời dẫn hoặc giải thích bên ngoài JSON; không dùng dấu phẩy thừa và không bỏ bớt nội dung để sửa cú pháp.
 
 QUY TẮC CHẤT LƯỢNG CÂU HỎI TRẮC NGHIỆM (Bắt buộc cho mọi đề):
 10. Phương án nhiễu tương đương: Tất cả các phương án ABCD phải tương đương về loại từ (noun/verb/adj/adv) và chức năng ngữ pháp khi dạng bài yêu cầu. Ví dụ: nếu chỗ trống cần một danh từ, tất cả phương án đều là danh từ; nếu cần một thì động từ, tất cả phương án đều là dạng động từ phù hợp.
@@ -695,7 +813,7 @@ NHIỀU ĐỀ – YÊU CẦU ĐẶC BIỆT:
       "order": 1,
       "title": "Exercise 1: [Tên dạng bài do người dùng nhập]",
       "exerciseType": "[Tên dạng bài]",
-      "format": "mcq_4" | "mcq_3" | "true_false" | "open_ended",
+      "format": "mcq_4",
       "cefrLevel": "B1",
       "cognitiveLevel": "Vận dụng",
       "focus": "Trọng tâm kiến thức",
@@ -710,7 +828,8 @@ NHIỀU ĐỀ – YÊU CẦU ĐẶC BIỆT:
           "options": [
             { "key": "A", "text": "Phương án A" },
             { "key": "B", "text": "Phương án B" },
-            { "key": "C", "text": "Phương án C" }
+            { "key": "C", "text": "Phương án C" },
+            { "key": "D", "text": "Phương án D" }
           ],
           "correctAnswer": "A. Phương án A",
           "explanation": "Giải thích sư phạm chi tiết",
@@ -744,17 +863,20 @@ NHIỀU ĐỀ – YÊU CẦU ĐẶC BIỆT:
 
   const responseParseStartedAt = Date.now();
   const rawResult = (response?.text || '').trim();
-  const cleanedJson = extractJsonFromText(rawResult);
-
-  let parsed: any = null;
+  const responseDiagnostics = getGeminiResponseDiagnostics(response);
+  let parsed: any;
   try {
-    parsed = JSON.parse(cleanedJson);
+    parsed = parseGeminiJsonResponse(
+      rawResult,
+      `tạo học liệu cho Đề ${examVariant}`,
+      responseDiagnostics
+    );
   } catch (parseErr: any) {
     console.error(
       `[aiService] stage=generate_response_parse event=failed elapsed_ms=${Date.now() - responseParseStartedAt} variant=${examVariant}/${totalExams}`,
       parseErr?.message
     );
-    throw new Error(`Định dạng JSON từ AI không hợp lệ cho Đề ${examVariant}: ${parseErr?.message || 'Lỗi cú pháp'}`);
+    throw parseErr;
   }
   console.info(
     `[aiService] stage=generate_response_parse event=complete elapsed_ms=${Date.now() - responseParseStartedAt}`
@@ -811,6 +933,7 @@ QUY TẮC:
 - Nếu giáo viên yêu cầu đổi hình thức (VD: Đổi sang 3 phương án, hoặc True/False, hoặc tự luận): Chuyển đổi chính xác sang hình thức đó.
 - Đảm bảo câu hỏi có đáp án chuẩn xác và giải thích rõ ràng.
 - Trả về JSON của DUY NHẤT bài tập đã được cập nhật hoàn chỉnh:
+Chỉ trả về một object JSON hoàn chỉnh đúng cấu trúc yêu cầu. Không thêm Markdown, code fence, lời dẫn hoặc giải thích bên ngoài JSON; không dùng dấu phẩy thừa và không bỏ bớt nội dung để sửa cú pháp.
 
 {
   "updatedExercise": {
@@ -818,14 +941,29 @@ QUY TẮC:
     "order": ${currentExercise.order || 1},
     "title": "Tiêu đề bài tập",
     "exerciseType": "...",
-    "format": "mcq_4" | "mcq_3" | "true_false" | "open_ended",
+    "format": "mcq_4",
     "cefrLevel": "...",
     "cognitiveLevel": "...",
     "focus": "...",
     "instruction": "...",
     "readingPassage": "...",
     "audioScript": "...",
-    "questions": [...]
+    "questions": [
+      {
+        "id": "q1",
+        "number": 1,
+        "prompt": "Nội dung câu hỏi",
+        "options": [
+          { "key": "A", "text": "Phương án A" },
+          { "key": "B", "text": "Phương án B" },
+          { "key": "C", "text": "Phương án C" },
+          { "key": "D", "text": "Phương án D" }
+        ],
+        "correctAnswer": "A. Phương án A",
+        "explanation": "Giải thích đáp án",
+        "cognitiveTag": "Thông hiểu"
+      }
+    ]
   },
   "adjustmentSummary": "Tóm tắt ngắn gọn các thay đổi đã thực hiện bằng tiếng Việt cho giáo viên"
 }
@@ -843,6 +981,12 @@ QUY TẮC:
     },
   });
 
-  const resultText = response.text || '{}';
-  return JSON.parse(resultText);
+  const responseDiagnostics = getGeminiResponseDiagnostics(response);
+  logGeminiResponseDiagnostics('adjust_exercise', responseDiagnostics);
+  const resultText = response.text || '';
+  return parseGeminiJsonResponse(
+    resultText,
+    'điều chỉnh học liệu',
+    responseDiagnostics
+  );
 }
