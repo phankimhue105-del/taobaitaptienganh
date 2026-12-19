@@ -53,6 +53,7 @@ export interface StressCatalog {
 }
 
 export interface SemanticOptionCandidate {
+  optionId?: string;
   key: string;
   word: string;
   grapheme?: string;
@@ -91,7 +92,8 @@ export type SemanticErrorCode =
   | 'SYLLABLE_COUNT_MISMATCH'
   | 'STRESS_DATA_MISSING'
   | 'STRESS_PATTERN_NOT_3_PLUS_1'
-  | 'AI_ANSWER_MISMATCH';
+  | 'AI_ANSWER_MISMATCH'
+  | 'EXPLANATION_MISMATCH';
 
 export interface SemanticQualityError {
   code: SemanticErrorCode;
@@ -218,14 +220,17 @@ function uniqueStrings(values: readonly string[]): string[] {
 function enumerateAnswerKeys<T>(
   optionKeys: readonly string[],
   possibleGroups: readonly (readonly T[])[],
-  patternValidator: (groups: readonly T[]) => string | undefined
+  patternValidator: (
+    groups: readonly T[],
+    optionKeys: readonly string[]
+  ) => string | undefined
 ): { answerKeys: string[]; hasInvalidPattern: boolean } {
   const answerKeys = new Set<string>();
   let hasInvalidPattern = false;
 
   function visit(index: number, groups: T[]): void {
     if (index === optionKeys.length) {
-      const answerKey = patternValidator(groups);
+      const answerKey = patternValidator(groups, optionKeys);
       if (!answerKey) {
         hasInvalidPattern = true;
         return;
@@ -243,11 +248,14 @@ function enumerateAnswerKeys<T>(
   return { answerKeys: [...answerKeys], hasInvalidPattern };
 }
 
-function threePlusOneAnswer(groups: readonly string[]): string | undefined {
+function threePlusOneAnswer(
+  groups: readonly string[],
+  optionKeys: readonly string[]
+): string | undefined {
   const counts = new Map<string, string[]>();
   groups.forEach((group, index) => {
     const keys = counts.get(group) || [];
-    keys.push(String.fromCharCode(65 + index));
+    keys.push(optionKeys[index]);
     counts.set(group, keys);
   });
 
@@ -264,10 +272,16 @@ interface StressGroup {
   primaryStressSyllable: number;
 }
 
-function threePlusOneStressAnswer(groups: readonly StressGroup[]): string | undefined {
+function threePlusOneStressAnswer(
+  groups: readonly StressGroup[],
+  optionKeys: readonly string[]
+): string | undefined {
   const syllableCounts = new Set(groups.map((group) => group.syllableCount));
   if (syllableCounts.size !== 1) return undefined;
-  return threePlusOneAnswer(groups.map((group) => String(group.primaryStressSyllable)));
+  return threePlusOneAnswer(
+    groups.map((group) => String(group.primaryStressSyllable)),
+    optionKeys
+  );
 }
 
 function hasSyllableCountMismatch(possibleGroups: readonly (readonly StressGroup[])[]): boolean {
@@ -725,6 +739,46 @@ export function compareAiAnswerWithComputedAnswer(
   return { matches: true, declaredKey, computedKeys };
 }
 
+function normalizeExplanationReference(value: string): string {
+  return value
+    .normalize('NFKC')
+    .replace(/&lt;\/?u&gt;/gi, '')
+    .replace(/<\/?u>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLocaleLowerCase('en-US');
+}
+
+function explanationReferencesDisplayedOptions(
+  question: QuestionItem,
+  answerKey: string
+): boolean {
+  if (!question.options || question.options.length !== 4) return false;
+  const explanation = normalizeExplanationReference(question.explanation || '');
+  if (!explanation) return false;
+
+  return question.options.every((option) => {
+    const key = option.key.trim().toUpperCase();
+    const text = normalizeExplanationReference(option.text);
+    return (
+      Boolean(text) &&
+      explanation.includes(normalizeExplanationReference(`${key}. ${text}`)) &&
+      (key !== answerKey ||
+        explanation.includes(normalizeExplanationReference(`${answerKey}. ${text}`))
+      )
+    );
+  });
+}
+
+function getExplanationMismatch(question: QuestionItem): SemanticQualityError {
+  return createError(
+    question.number,
+    'EXPLANATION_MISMATCH',
+    'Giải thích phải tham chiếu đúng nhãn và nội dung của cả bốn phương án đang hiển thị (ví dụ: “C. foot”).'
+  );
+}
+
 export function validatePronunciationQuestion(input: SemanticValidatorInput): SemanticQualityResult {
   const shapeErrors = validateCandidateShape(input);
   const computation = computePronunciationAnswerKeys(input);
@@ -735,6 +789,12 @@ export function validatePronunciationQuestion(input: SemanticValidatorInput): Se
       : undefined;
 
   if (comparison?.error) errors.push(comparison.error);
+  if (
+    comparison?.matches &&
+    !explanationReferencesDisplayedOptions(input.question, comparison.declaredKey)
+  ) {
+    errors.push(getExplanationMismatch(input.question));
+  }
 
   const valid = errors.length === 0 && comparison?.matches === true;
   return {
@@ -756,6 +816,12 @@ export function validateWordStressQuestion(input: SemanticValidatorInput): Seman
       : undefined;
 
   if (comparison?.error) errors.push(comparison.error);
+  if (
+    comparison?.matches &&
+    !explanationReferencesDisplayedOptions(input.question, comparison.declaredKey)
+  ) {
+    errors.push(getExplanationMismatch(input.question));
+  }
 
   const valid = errors.length === 0 && comparison?.matches === true;
   return {
