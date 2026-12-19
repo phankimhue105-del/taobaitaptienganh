@@ -1,6 +1,6 @@
 /**
  * mcqQuality.ts
- * Kiểm soát và cải thiện chất lượng câu hỏi trắc nghiệm – 0 AI calls, 100% TypeScript
+ * Structural MCQ checks and routing to independent semantic review.
  *
  * Chức năng:
  * 1. Parse key đáp án đúng từ chuỗi "A. text" hoặc "A"
@@ -22,6 +22,10 @@ import {
   verifiedPronunciationCatalog,
   verifiedStressCatalog,
 } from '../data/verifiedPronunciationCatalog';
+import {
+  getCurrentMcqValidation,
+  isReviewableSingleAnswerMcq,
+} from './mcqReview';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -32,7 +36,7 @@ export interface QuestionIssue {
   exerciseTitle: string;
   questionNumber: number;
   issue: string;
-  category?: 'structural' | 'pronunciation' | 'wordStress' | 'dictionary';
+  category?: 'structural' | 'pronunciation' | 'wordStress' | 'dictionary' | 'mcq';
 }
 
 export interface AnswerDistribution {
@@ -652,9 +656,9 @@ function validateExerciseStructure(
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Kiểm tra cấu trúc và tối ưu phân bổ đáp án cho bài tập.
+ * Kiểm tra cấu trúc, trạng thái semantic/reviewer và phân bổ đáp án bài tập.
  * Cân bằng trước, sau đó mới kiểm tra để đảm bảo đáp án vẫn khớp sau khi xáo trộn.
- * 0 AI calls – thuần TypeScript.
+ * The independent AI review runs separately; this gate never infers linguistic correctness.
  *
  * @param exercises  Mảng bài tập từ AI
  * @param balance    true (mặc định) = tự động cân bằng phân bổ A/B/C/D
@@ -694,6 +698,41 @@ export function validateExerciseData(
           ? validateSemanticQuestion(ex, question, questionIndex, issues)
           : { status: 'invalid' as const, question };
 
+        if (structuralValid && isReviewableSingleAnswerMcq(ex)) {
+          const validation = getCurrentMcqValidation(ex, semanticResult.question);
+          const reviewedQuestion = {
+            ...semanticResult.question,
+            mcqValidation: validation,
+          };
+          if (validation?.status === 'PASS') {
+            acceptedForExercise.push(reviewedQuestion);
+            acceptedQuestions.push(reviewedQuestion);
+          } else if (validation?.status === 'REJECT') {
+            acceptedForExercise.push(reviewedQuestion);
+            rejectedQuestions.push(reviewedQuestion);
+            addIssue(
+              issues,
+              ex.id,
+              ex.title,
+              Number(reviewedQuestion.number) || questionIndex + 1,
+              validation.message,
+              'mcq'
+            );
+          } else {
+            acceptedForExercise.push(reviewedQuestion);
+            reviewQuestions.push(reviewedQuestion);
+            addIssue(
+              issues,
+              ex.id,
+              ex.title,
+              Number(reviewedQuestion.number) || questionIndex + 1,
+              validation?.message || 'Cần kiểm định MCQ độc lập.',
+              'mcq'
+            );
+          }
+          return;
+        }
+
         if (
           structuralValid &&
           (semanticResult.status === 'passed' || semanticResult.status === 'not_applicable')
@@ -713,7 +752,14 @@ export function validateExerciseData(
       if (
         balance &&
         isMultipleChoiceFormat(ex.format) &&
-        !isSemanticExercise(ex.exerciseType)
+        !isSemanticExercise(ex.exerciseType) &&
+        !acceptedForExercise.some(
+          (question) =>
+            isReviewableSingleAnswerMcq(ex) &&
+            ['PASS', 'REJECT'].includes(
+              getCurrentMcqValidation(ex, question)?.status || ''
+            )
+        )
       ) {
         const { exercise: balanced, shuffledCount } = balanceExercise(finalEx);
         finalEx = balanced;
@@ -725,7 +771,12 @@ export function validateExerciseData(
           );
           if (balancedQuestion) {
             acceptedQuestionsForExercise[index] = balancedQuestion;
-            acceptedQuestions[acceptedGlobalStart + index] = balancedQuestion;
+            const globalIndex = acceptedQuestions.findIndex(
+              (question) => question.id === acceptedQuestion.id
+            );
+            if (globalIndex >= acceptedGlobalStart) {
+              acceptedQuestions[globalIndex] = balancedQuestion;
+            }
           }
         }
         totalShuffled += shuffledCount;
@@ -780,7 +831,7 @@ export function validateExerciseData(
 }
 
 export function validateAndFixMcqBalance(
-  exercises: ExerciseResult[],
+  exercises: unknown[],
   balance: boolean = true
 ): McqQualityResult {
   return validateExerciseData(exercises, balance);
@@ -838,7 +889,9 @@ export function formatQualityMessage(errors: QuestionIssue[], rejectedCount: num
   const questionLabel =
     (firstIssue?.questionNumber ?? 0) > 0 ? `Câu ${firstIssue?.questionNumber}: ` : '';
   const categoryLabel =
-    firstIssue?.category === 'pronunciation'
+    firstIssue?.category === 'mcq'
+      ? 'Lỗi kiểm định MCQ. '
+      : firstIssue?.category === 'pronunciation'
       ? 'Lỗi phát âm. '
       : firstIssue?.category === 'wordStress'
         ? 'Lỗi trọng âm. '
@@ -848,4 +901,24 @@ export function formatQualityMessage(errors: QuestionIssue[], rejectedCount: num
   const reason = firstIssue?.issue || 'Dữ liệu câu hỏi không đạt kiểm định.';
 
   return `Không hợp lệ: ${rejectedCount} câu hỏi. ${questionLabel}${categoryLabel}${reason}`;
+}
+
+export function getExerciseExportBlockers(exercises: ExerciseResult[]): {
+  rejectedCount: number;
+  reviewCount: number;
+} {
+  const validation = validateExerciseData(exercises, false);
+  return {
+    rejectedCount: validation.rejectedQuestions.length,
+    reviewCount: validation.reviewQuestions.length,
+  };
+}
+
+export function assertExercisesExportable(exercises: ExerciseResult[]): void {
+  const { rejectedCount, reviewCount } = getExerciseExportBlockers(exercises);
+  if (rejectedCount > 0 || reviewCount > 0 || exercises.length === 0) {
+    throw new Error(
+      `Không thể xuất đề: ${rejectedCount} câu bị REJECT và ${reviewCount} câu REVIEW_REQUIRED hoặc chưa đủ điều kiện.`
+    );
+  }
 }
