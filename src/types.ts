@@ -5,6 +5,45 @@ export interface SemanticValidationState {
   message: string;
 }
 
+export type McqReviewStatus = 'PASS' | 'REJECT' | 'REVIEW_REQUIRED';
+
+export interface McqOptionAnalysis {
+  key: string;
+  judgment: 'correct' | 'incorrect' | 'uncertain';
+  rationale: string;
+  evidence: string;
+  fit: 'fits' | 'does_not_fit' | 'uncertain';
+  fitEvidence: string;
+}
+
+export interface McqReviewerFinding {
+  exerciseId: string;
+  questionId: string;
+  independentlyCorrectKeys: string[];
+  optionAnalyses: McqOptionAnalysis[];
+  clarity: 'clear' | 'ambiguous' | 'uncertain';
+  clarityEvidence: string;
+  languageQuality: 'acceptable' | 'errors_found' | 'uncertain';
+  languageFindings: string[];
+  languageEvidence: string;
+  cefrFit: 'appropriate' | 'inappropriate' | 'uncertain';
+  cefrEvidence: string;
+  sufficientEvidence: boolean;
+  evidenceSummary: string;
+  confidence: number;
+}
+
+export interface McqValidationState {
+  status: McqReviewStatus;
+  source: 'INTERNAL_VALIDATOR' | 'AI_REVIEWER' | 'TEACHER';
+  message: string;
+  contentFingerprint: string;
+  independentlyCorrectKeys?: string[];
+  optionAnalyses?: McqOptionAnalysis[];
+  findings?: string[];
+  reviewerFinding?: McqReviewerFinding;
+}
+
 export type CefrLevel = 
   | 'Pre-A1'
   | 'A1'
@@ -61,16 +100,23 @@ export interface ExerciseParameter {
   customNotes: string;
 }
 
+export interface QuestionOption {
+  id?: string;
+  key: string;
+  text: string;
+}
+
 export interface QuestionItem {
   id: string;
   number: number;
   prompt: string;
-  options?: { key: string; text: string }[];
+  options?: QuestionOption[];
   correctAnswer: string;
   explanation: string;
   cognitiveTag?: CognitiveLevel;
   semanticCandidate?: SemanticQuestionCandidate;
   semanticValidation?: SemanticValidationState;
+  mcqValidation?: McqValidationState;
 }
 
 export interface ExerciseResult {
