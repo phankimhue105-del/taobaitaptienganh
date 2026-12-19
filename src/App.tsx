@@ -11,11 +11,16 @@ import {
   ExerciseParameter,
   ExerciseResult,
   ExtractedMaterial,
+  McqReviewerFinding,
   QuestionItem,
   CefrLevel,
 } from './types';
 import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, RotateCcw } from 'lucide-react';
-import { fetchGenerateExercises } from './utils/apiClient';
+import {
+  extractExercisesPayload,
+  fetchGenerateExercises,
+  fetchMcqReviewerFindings,
+} from './utils/apiClient';
 import {
   computeStringHash,
   computeExerciseSignature,
@@ -24,10 +29,16 @@ import {
   getSavedTemplates,
 } from './utils/storage';
 import {
+  getExerciseExportBlockers,
   formatQualityMessage,
   mergeValidatedExerciseUpdate,
   validateAndFixMcqBalance,
 } from './utils/mcqQuality';
+import {
+  applyMcqReviewerFindings,
+  approveMcqReviewByTeacher,
+  invalidateMcqReviewerFindings,
+} from './utils/mcqReview';
 
 export default function App() {
   const [activeStep, setActiveStep] = useState<number>(1);
@@ -75,20 +86,61 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const applyStructuralQualityGate = (rawExercises: ExerciseResult[], variant: number) => {
-    const result = validateAndFixMcqBalance(rawExercises);
-    const rejectedCount = result.rejectedQuestions.length;
+  const independentlyReviewExercises = async (
+    rawExercises: unknown[],
+    balance: boolean
+  ) => {
+    const structural = validateAndFixMcqBalance(rawExercises, balance);
+    let findings: McqReviewerFinding[] = [];
+    let reviewerError: string | undefined;
+    try {
+      findings = await fetchMcqReviewerFindings(structural.exercises);
+    } catch (error) {
+      reviewerError =
+        error instanceof Error ? error.message : 'Không thể kết nối AI reviewer.';
+      console.error('MCQ reviewer unavailable:', reviewerError);
+    }
+
+    const withFindings = applyMcqReviewerFindings(structural.exercises, findings);
+    return {
+      structural,
+      result: validateAndFixMcqBalance(withFindings, false),
+      reviewerError,
+    };
+  };
+
+  const applyIndependentQualityGate = async (
+    rawExercises: unknown[],
+    variant: number,
+    balance = true
+  ): Promise<ExerciseResult[]> => {
+    const { structural, result, reviewerError } =
+      await independentlyReviewExercises(rawExercises, balance);
+    const rejectedCount =
+      structural.rejectedQuestions.length + result.rejectedQuestions.length;
     const reviewCount = result.reviewQuestions.length;
 
     if (rejectedCount > 0 || reviewCount > 0) {
-      const message = formatQualityMessage(result.errors, rejectedCount);
-      const reviewMessage = reviewCount > 0
-        ? `${reviewCount} câu Pronunciation chưa đủ dữ liệu để kiểm định ngữ nghĩa và cần giáo viên kiểm tra thủ công.`
+      const message = formatQualityMessage(
+        [...structural.errors, ...result.errors],
+        rejectedCount
+      );
+      const reviewMessage =
+        reviewCount > 0
+          ? `${reviewCount} câu cần giáo viên kiểm tra hoặc reviewer chạy lại (REVIEW_REQUIRED).`
+          : '';
+      const reviewerMessage = reviewerError
+        ? `AI reviewer lỗi: ${reviewerError}.`
         : '';
-      setQualityNotice([
-        rejectedCount > 0 ? `Đề ${variant}: ${message}` : '',
-        reviewMessage ? `Đề ${variant}: ${reviewMessage}` : '',
-      ].filter(Boolean).join(' '));
+      setQualityNotice(
+        [
+          rejectedCount > 0 ? `Đề ${variant}: ${message}` : '',
+          reviewMessage ? `Đề ${variant}: ${reviewMessage}` : '',
+          reviewerMessage ? `Đề ${variant}: ${reviewerMessage}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      );
     }
 
     if (result.exercises.length === 0) {
@@ -102,6 +154,61 @@ export default function App() {
   };
 
   const refreshTemplateCount = () => setTemplateCount(getSavedTemplates().length);
+
+  const generateVariantExercises = async (
+    variant: number,
+    totalVariants: number,
+    variantSignature: string,
+    onProgress?: (formNumber: number, formTotal: number) => void
+  ): Promise<ExerciseResult[]> => {
+    let completedExercises = getCachedExercises(variantSignature) || [];
+    if (completedExercises.length > parameters.length) {
+      completedExercises = [];
+    }
+
+    if (completedExercises.length === parameters.length && completedExercises.length > 0) {
+      const validated = await applyIndependentQualityGate(
+        invalidateMcqReviewerFindings(completedExercises),
+        variant
+      );
+      if (validated.length !== parameters.length) {
+        setCachedExercises(variantSignature, []);
+        throw new Error('Dữ liệu cache không còn đủ dạng bài sau khi kiểm định chất lượng.');
+      }
+      setCachedExercises(variantSignature, validated);
+      return validated;
+    }
+
+    for (let index = completedExercises.length; index < parameters.length; index++) {
+      const parameter = parameters[index];
+      onProgress?.(index + 1, parameters.length);
+      const data = await fetchGenerateExercises({
+        rawMaterial: rawText,
+        extractedData: extractedMaterial,
+        parameters: [parameter],
+        examVariant: variant,
+        totalExams: totalVariants,
+      });
+      const rawExercises = extractExercisesPayload(data);
+      if (rawExercises.length !== 1) {
+        throw new Error(
+          `AI cần trả về đúng một dạng bài cho "${parameter.exerciseType}", nhưng nhận được ${rawExercises.length}.`
+        );
+      }
+
+      const validated = await applyIndependentQualityGate(rawExercises, variant);
+      if (validated.length !== 1) {
+        throw new Error(
+          `Dạng bài "${parameter.exerciseType}" không có kết quả nào đạt kiểm định chất lượng.`
+        );
+      }
+
+      completedExercises = [...completedExercises, validated[0]];
+      setCachedExercises(variantSignature, completedExercises);
+    }
+
+    return completedExercises;
+  };
 
   const handleResetAll = () => {
     if (confirm('Bạn có chắc chắn muốn làm mới và xóa dữ liệu hiện tại không?')) {
@@ -177,66 +284,17 @@ export default function App() {
 
       // Cache signature riêng cho từng đề
       const variantSig = `${exerciseSig}__var_${variant}_of_${targetCount}`;
-      const cached = getCachedExercises(variantSig);
-
-      if (cached && cached.length > 0) {
-        try {
-          const validatedExercises = applyStructuralQualityGate(cached, variant);
-          setCachedExercises(variantSig, validatedExercises);
-          newSets.push({
-            id: `exam-${variant}`,
-            variantNumber: variant,
-            title: `Đề ${variant}`,
-            exercises: validatedExercises,
-            status: 'ready',
-          });
-          continue;
-        } catch (err: any) {
-          if (!firstFailedError) {
-            firstFailedError = err;
-          }
-          newSets.push({
-            id: `exam-${variant}`,
-            variantNumber: variant,
-            title: `Đề ${variant}`,
-            exercises: [],
-            status: 'error',
-            errorMessage: err.message || 'Câu hỏi trong bộ nhớ đệm không đạt kiểm định chất lượng.',
-          });
-          continue;
-        }
-      }
 
       try {
-        const data = await fetchGenerateExercises({
-          rawMaterial: rawText,
-          extractedData: extractedMaterial,
-          parameters: parameters,
-          examVariant: variant,
-          totalExams: targetCount,
-        });
-
-        // Chuẩn hóa dữ liệu trả về từ API một cách an toàn
-        let rawExercises: any[] = [];
-        if (Array.isArray(data)) {
-          rawExercises = data;
-        } else if (Array.isArray(data?.exercises)) {
-          rawExercises = data.exercises;
-        } else if (Array.isArray(data?.data)) {
-          rawExercises = data.data;
-        } else if (Array.isArray(data?.exam)) {
-          rawExercises = data.exam;
-        } else if (data && typeof data === 'object' && Array.isArray((data as any).questions)) {
-          rawExercises = [data];
-        }
-
-        if (rawExercises.length === 0) {
-          throw new Error(`AI không thể tạo câu hỏi cho Đề ${variant}.`);
-        }
-
-        const validatedExercises = applyStructuralQualityGate(rawExercises, variant);
-
-        // Lưu cache cho đề này
+        const validatedExercises = await generateVariantExercises(
+          variant,
+          targetCount,
+          variantSig,
+          (formNumber, formTotal) =>
+            setGeneratingStatus(
+              `Đề ${variant}/${targetCount}: đang tạo dạng bài ${formNumber}/${formTotal}...`
+            )
+        );
         setCachedExercises(variantSig, validatedExercises);
 
         newSets.push({
@@ -252,6 +310,7 @@ export default function App() {
         if (!firstFailedError) {
           firstFailedError = err;
         }
+        const partialExercises = getCachedExercises(variantSig) || [];
 
         let varErr = err.message || `Lỗi khi gọi API tạo Đề ${variant}.`;
         if (
@@ -265,7 +324,7 @@ export default function App() {
           id: `exam-${variant}`,
           variantNumber: variant,
           title: `Đề ${variant}`,
-          exercises: [],
+          exercises: partialExercises,
           status: 'error',
           errorMessage: varErr,
         });
@@ -299,26 +358,25 @@ export default function App() {
     setIsGenerating(false);
     setGeneratingStatus(null);
 
-    const successSets = newSets.filter((s) => s.status === 'ready' && s.exercises.length > 0);
+    const availableSets = newSets.filter((s) => s.exercises.length > 0);
 
-    if (successSets.length > 0) {
+    if (availableSets.length > 0) {
       setExamSets(newSets);
-      const firstSuccessIdx = newSets.findIndex((s) => s.status === 'ready');
-      const chosenIdx = firstSuccessIdx >= 0 ? firstSuccessIdx : 0;
+      const firstAvailableIdx = newSets.findIndex((s) => s.exercises.length > 0);
+      const chosenIdx = firstAvailableIdx >= 0 ? firstAvailableIdx : 0;
       setActiveExamIndex(chosenIdx);
       setExercises(newSets[chosenIdx].exercises);
       setActiveStep(3);
 
-      if (successSets.length === targetCount) {
+      const completeSets = newSets.filter((s) => s.status === 'ready').length;
+      if (completeSets === targetCount) {
         showToast(
           targetCount > 1
             ? `Đã biên soạn thành công toàn bộ ${targetCount} đề!`
             : 'Đã biên soạn xong đề thi!'
         );
       } else {
-        showToast(
-          `Đã tạo thành công ${successSets.length}/${targetCount} đề. Đã giữ nguyên các đề thành công.`
-        );
+        showToast(`Đã tạo xong ${completeSets}/${targetCount} đề; nội dung tạo được đã được lưu để tiếp tục.`);
       }
     } else {
       // Không đề nào thành công
@@ -394,32 +452,20 @@ export default function App() {
     setQualityNotice(null);
 
     try {
-      const data = await fetchGenerateExercises({
-        rawMaterial: rawText,
-        extractedData: extractedMaterial,
-        parameters: parameters,
-        examVariant: variantNumber,
-        totalExams: examSets.length,
-      });
-
-      let rawExercises: any[] = [];
-      if (Array.isArray(data)) {
-        rawExercises = data;
-      } else if (Array.isArray(data?.exercises)) {
-        rawExercises = data.exercises;
-      } else if (Array.isArray(data?.data)) {
-        rawExercises = data.data;
-      } else if (Array.isArray(data?.exam)) {
-        rawExercises = data.exam;
-      } else if (data && typeof data === 'object' && Array.isArray((data as any).questions)) {
-        rawExercises = [data];
-      }
-
-      if (rawExercises.length === 0) {
-        throw new Error(`AI không thể tạo danh sách câu hỏi cho Đề ${variantNumber}.`);
-      }
-
-      const validatedExercises = applyStructuralQualityGate(rawExercises, variantNumber);
+      const materialSig = computeStringHash(
+        `${rawText.trim()}__${extractedMaterial?.title || ''}__${extractedMaterial?.vocabulary?.length || 0}`
+      );
+      const exerciseSig = computeExerciseSignature(materialSig, parameters);
+      const variantSig = `${exerciseSig}__var_${variantNumber}_of_${examSets.length}`;
+      const validatedExercises = await generateVariantExercises(
+        variantNumber,
+        examSets.length,
+        variantSig,
+        (formNumber, formTotal) =>
+          setGeneratingStatus(
+            `Đề ${variantNumber}: đang tiếp tục dạng bài ${formNumber}/${formTotal}...`
+          )
+      );
 
       setExamSets((prev) =>
         prev.map((exam) =>
@@ -441,6 +487,27 @@ export default function App() {
 
       showToast(`Đã tạo thành công Đề ${variantNumber}!`);
     } catch (err: any) {
+      const materialSig = computeStringHash(
+        `${rawText.trim()}__${extractedMaterial?.title || ''}__${extractedMaterial?.vocabulary?.length || 0}`
+      );
+      const exerciseSig = computeExerciseSignature(materialSig, parameters);
+      const variantSig = `${exerciseSig}__var_${variantNumber}_of_${examSets.length}`;
+      const partialExercises = getCachedExercises(variantSig) || [];
+      setExamSets((prev) =>
+        prev.map((exam) =>
+          exam.variantNumber === variantNumber
+            ? {
+                ...exam,
+                exercises: partialExercises,
+                status: 'error',
+                errorMessage: err.message || 'Không thể tiếp tục tạo các dạng bài còn thiếu.',
+              }
+            : exam
+        )
+      );
+      if (examSets[activeExamIndex]?.variantNumber === variantNumber) {
+        setExercises(partialExercises);
+      }
       const is503 = err.status === 503 || err.code === 'SERVICE_UNAVAILABLE';
       showToast(
         is503
@@ -460,27 +527,75 @@ export default function App() {
     }
   };
 
-  const handleUpdateExercise = (
-    exerciseId: string,
-    updated: Partial<ExerciseResult>
-  ) => {
+  const replaceCurrentExercise = (updatedExercise: ExerciseResult) => {
     if (examSets.length > 0) {
       setExamSets((prev) =>
-        prev.map((exam, idx) => {
-          if (idx !== activeExamIndex) return exam;
-          return {
-            ...exam,
-            exercises: exam.exercises.map((ex) =>
-              ex.id === exerciseId ? { ...ex, ...updated } : ex
-            ),
-          };
-        })
+        prev.map((exam, idx) =>
+          idx === activeExamIndex
+            ? {
+                ...exam,
+                exercises: exam.exercises.map((exercise) =>
+                  exercise.id === updatedExercise.id
+                    ? updatedExercise
+                    : exercise
+                ),
+              }
+            : exam
+        )
       );
     }
     setExercises((prev) =>
-      prev.map((ex) => (ex.id === exerciseId ? { ...ex, ...updated } : ex))
+      prev.map((exercise) =>
+        exercise.id === updatedExercise.id ? updatedExercise : exercise
+      )
     );
-    showToast('Đã lưu thay đổi bài tập.');
+  };
+
+  const reviewChangedExercise = async (
+    exercise: ExerciseResult
+  ): Promise<ExerciseResult | undefined> => {
+    const invalidated = invalidateMcqReviewerFindings([exercise]);
+    const structural = validateAndFixMcqBalance(invalidated, false);
+    if (structural.exercises.length === 0) {
+      showToast(formatQualityMessage(structural.errors, structural.rejectedQuestions.length));
+      return undefined;
+    }
+    let findings: McqReviewerFinding[] = [];
+    try {
+      findings = await fetchMcqReviewerFindings(structural.exercises);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Không thể kết nối AI reviewer.';
+      console.error('MCQ reviewer unavailable after edit:', message);
+      setQualityNotice(
+        `Chưa hoàn tất kiểm định độc lập sau khi sửa (${message}); MCQ vẫn REVIEW_REQUIRED.`
+      );
+    }
+    return applyMcqReviewerFindings(structural.exercises, findings)[0];
+  };
+
+  const handleUpdateExercise = async (
+    exerciseId: string,
+    updated: Partial<ExerciseResult>
+  ) => {
+    const original = exercises.find((exercise) => exercise.id === exerciseId);
+    if (!original) {
+      showToast('Không tìm thấy bài tập cần cập nhật.');
+      return;
+    }
+    const invalidated = invalidateMcqReviewerFindings([
+      { ...original, ...updated },
+    ]);
+    const pending = validateAndFixMcqBalance(invalidated, false).exercises[0];
+    if (!pending) {
+      showToast('Thay đổi bài tập không đạt kiểm định cấu trúc.');
+      return;
+    }
+    replaceCurrentExercise(pending);
+    const changed = await reviewChangedExercise(pending);
+    if (!changed) return;
+    replaceCurrentExercise(changed);
+    showToast('Đã lưu thay đổi; các câu MCQ chưa xác minh sẽ bị chặn xuất.');
   };
 
   const handleOpenAdjustment = (exerciseId?: string, questionNumber?: number) => {
@@ -488,90 +603,102 @@ export default function App() {
     setIsAdjustmentModalOpen(true);
   };
 
-  const handleExerciseUpdated = (updatedExercise: ExerciseResult, summary: string): boolean => {
+  const handleExerciseUpdated = async (
+    updatedExercise: ExerciseResult,
+    summary: string
+  ): Promise<boolean> => {
     const originalExercise = exercises.find((exercise) => exercise.id === updatedExercise.id);
     if (!originalExercise) {
       showToast('Không tìm thấy bài tập gốc để áp dụng thay đổi.');
       return false;
     }
 
-    const updateResult = mergeValidatedExerciseUpdate(originalExercise, updatedExercise);
-    if (updateResult.rejectedCount > 0) {
-      const message = formatQualityMessage(
-        updateResult.errors,
-        updateResult.rejectedCount
-      );
-      showToast(message);
+    const reviewedExercise = await reviewChangedExercise(updatedExercise);
+    if (!reviewedExercise) {
+      showToast('Nội dung điều chỉnh không vượt qua kiểm định cấu trúc.');
+      return false;
     }
-
+    const updateResult = mergeValidatedExerciseUpdate(
+      originalExercise,
+      reviewedExercise
+    );
+    const rejectedUpdateCount = reviewedExercise.questions.filter(
+      (question) => question.mcqValidation?.status === 'REJECT'
+    ).length;
     if (updateResult.acceptedCount + updateResult.reviewCount === 0) {
+      showToast('Câu hỏi điều chỉnh bị REJECT; nội dung gốc được giữ nguyên.');
       return false;
     }
 
-    if (examSets.length > 0) {
-      setExamSets((prev) =>
-        prev.map((exam, idx) => {
-          if (idx !== activeExamIndex) return exam;
-          return {
-            ...exam,
-            exercises: exam.exercises.map((e) =>
-              e.id === updatedExercise.id ? updateResult.exercise : e
-            ),
-          };
-        })
-      );
-    }
-    setExercises((prev) =>
-      prev.map((e) => (e.id === updatedExercise.id ? updateResult.exercise : e))
-    );
+    replaceCurrentExercise(updateResult.exercise);
     showToast(
-      updateResult.rejectedCount > 0 || updateResult.reviewCount > 0
-        ? `Đã cập nhật ${updateResult.acceptedCount} câu hợp lệ; ${updateResult.reviewCount} câu cần giáo viên kiểm tra thủ công; ${updateResult.rejectedCount} câu không hợp lệ được giữ nguyên.`
-        : `Đã cập nhật: ${summary}`
+      rejectedUpdateCount > 0
+        ? `${rejectedUpdateCount} câu điều chỉnh bị REJECT; nội dung gốc được giữ nguyên cho các câu đó.`
+        : updateResult.reviewCount > 0
+          ? `Đã cập nhật; ${updateResult.reviewCount} câu cần giáo viên kiểm tra thủ công.`
+          : `Đã cập nhật: ${summary}`
     );
     return true;
   };
 
-  const handleUpdateQuestion = (
+  const handleUpdateQuestion = async (
     exerciseId: string,
     questionId: string,
     updated: Partial<QuestionItem>
   ) => {
-    if (examSets.length > 0) {
-      setExamSets((prev) =>
-        prev.map((exam, idx) => {
-          if (idx !== activeExamIndex) return exam;
-          return {
-            ...exam,
-            exercises: exam.exercises.map((ex) => {
-              if (ex.id === exerciseId) {
-                return {
-                  ...ex,
-                  questions: ex.questions.map((q) =>
-                    q.id === questionId ? { ...q, ...updated } : q
-                  ),
-                };
-              }
-              return ex;
-            }),
-          };
-        })
-      );
+    const original = exercises.find((exercise) => exercise.id === exerciseId);
+    const question = original?.questions.find((item) => item.id === questionId);
+    if (!original || !question) {
+      showToast('Không tìm thấy câu hỏi cần cập nhật.');
+      return;
     }
-    setExercises((prev) =>
-      prev.map((ex) => {
-        if (ex.id === exerciseId) {
-          return {
-            ...ex,
-            questions: ex.questions.map((q) =>
-              q.id === questionId ? { ...q, ...updated } : q
-            ),
-          };
-        }
-        return ex;
-      })
+    const changedExercise: ExerciseResult = {
+      ...original,
+      questions: original.questions.map((item) =>
+        item.id === questionId
+          ? { ...item, ...updated, mcqValidation: undefined }
+          : item
+      ),
+    };
+    const invalidated = invalidateMcqReviewerFindings([changedExercise]);
+    const pending = validateAndFixMcqBalance(invalidated, false).exercises[0];
+    if (!pending) {
+      showToast('Thay đổi câu hỏi không đạt kiểm định cấu trúc.');
+      return;
+    }
+    replaceCurrentExercise(pending);
+    const reviewed = await reviewChangedExercise(pending);
+    if (!reviewed) return;
+    replaceCurrentExercise(reviewed);
+    showToast('Đã lưu và kiểm định lại nội dung câu hỏi.');
+  };
+
+  const handleTeacherMcqApproval = (
+    exerciseId: string,
+    questionId: string
+  ) => {
+    const exercise = currentDisplayExercises.find(
+      (item) => item.id === exerciseId
     );
-    showToast('Đã lưu thay đổi câu hỏi.');
+    const question = exercise?.questions.find(
+      (item) => item.id === questionId
+    );
+    if (!exercise || !question) return;
+    const confirmed = confirm(
+      'Xác nhận rằng bạn đã tự kiểm tra câu hỏi, từng phương án, đáp án và mức CEFR. Đây là xác nhận của giáo viên, không phải kết quả AI.'
+    );
+    if (!confirmed) return;
+    replaceCurrentExercise({
+      ...exercise,
+      questions: exercise.questions.map((item) =>
+        item.id === questionId
+          ? {
+              ...item,
+              mcqValidation: approveMcqReviewByTeacher(exercise, question),
+            }
+          : item
+      ),
+    });
   };
 
   // Đề hiện tại đang xem
@@ -579,6 +706,20 @@ export default function App() {
     examSets.length > 0 && examSets[activeExamIndex]?.exercises?.length > 0
       ? examSets[activeExamIndex].exercises
       : exercises;
+  const handleOpenExport = () => {
+    const blockers = getExerciseExportBlockers(currentDisplayExercises);
+    if (
+      blockers.rejectedCount > 0 ||
+      blockers.reviewCount > 0 ||
+      currentDisplayExercises.length === 0
+    ) {
+      showToast(
+        `Chặn xuất: ${blockers.rejectedCount} câu REJECT, ${blockers.reviewCount} câu REVIEW_REQUIRED.`
+      );
+      return;
+    }
+    setIsExportModalOpen(true);
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
@@ -713,11 +854,12 @@ export default function App() {
         {activeStep === 3 && (
           <ExercisePreview
             exercises={currentDisplayExercises}
-            onComplete={() => setIsExportModalOpen(true)}
+            onComplete={handleOpenExport}
             onOpenAdjustment={handleOpenAdjustment}
             onUpdateQuestion={handleUpdateQuestion}
+            onApproveMcqQuestion={handleTeacherMcqApproval}
             onUpdateExercise={handleUpdateExercise}
-            onExportWord={() => setIsExportModalOpen(true)}
+            onExportWord={handleOpenExport}
             onSaveTemplate={handleOpenSaveTemplate}
             examSets={examSets}
             activeExamIndex={activeExamIndex}
