@@ -25,7 +25,8 @@ function makeWordStressExercise(correctAnswer = 'D. interact'): ExerciseResult {
       { key: 'D', text: 'interact' },
     ],
     correctAnswer,
-    explanation: 'Checked against the verified stress catalog.',
+    explanation:
+      'A. concentrate; B. recognise; C. cultivate; D. interact. A, B and C have first-syllable primary stress; D. interact has third-syllable primary stress.',
     semanticCandidate: {
       kind: 'wordStress',
       accent: 'RP',
@@ -199,6 +200,115 @@ const tests: Array<{ name: string; run: () => boolean }> = [
     },
   },
   {
+    name: 'Word Stress: key theo nhãn option, không theo vị trí candidate',
+    run: () => {
+      const input = {
+        ...makeWordStressExercise().questions[0],
+        correctAnswer: 'D. interact',
+      };
+      const result = validateWordStressQuestion({
+        question: input,
+        candidate: {
+          ...input.semanticCandidate!,
+          options: [
+            { key: 'D', word: 'interact' },
+            { key: 'B', word: 'recognise' },
+            { key: 'A', word: 'concentrate' },
+            { key: 'C', word: 'cultivate' },
+          ],
+        },
+        stressCatalog: verifiedStressCatalog,
+      });
+      return result.valid && result.computedAnswerKeys[0] === 'D';
+    },
+  },
+  {
+    name: 'Integration: ID lựa chọn giữ đúng từ sau khi đổi nhãn',
+    run: () => {
+      const initial = validateAndFixMcqBalance([makeWordStressExercise()], false);
+      const firstExercise = initial.exercises[0];
+      const firstQuestion = firstExercise.questions[0];
+      const interactId = firstQuestion.options?.find(
+        (option) => option.text === 'interact'
+      )?.id;
+      const byText = (text: string, key: string) => ({
+        ...firstQuestion.options!.find((option) => option.text === text)!,
+        key,
+      });
+      const changedExercise: ExerciseResult = {
+        ...firstExercise,
+        questions: [
+          {
+            ...firstQuestion,
+            options: [
+              byText('concentrate', 'A'),
+              byText('interact', 'B'),
+              byText('cultivate', 'C'),
+              byText('recognise', 'D'),
+            ],
+            correctAnswer: 'B. interact',
+            explanation:
+              'A. concentrate; B. interact; C. cultivate; D. recognise. A, C and D have first-syllable primary stress; B. interact has third-syllable primary stress.',
+          },
+        ],
+      };
+      const result = validateAndFixMcqBalance([changedExercise], false);
+      const accepted = result.acceptedQuestions[0];
+      return (
+        result.acceptedQuestions.length === 1 &&
+        accepted.correctAnswer === 'B. interact' &&
+        accepted.options?.find((option) => option.key === 'B')?.id === interactId
+      );
+    },
+  },
+  {
+    name: 'Word Stress: giải thích sai cặp nhãn/nội dung không được PASS',
+    run: () => {
+      const input = makeWordStressExercise();
+      input.questions[0].explanation =
+        'A. concentrate; B. recognise; C. cultivate; D. something. D. something is different.';
+      const result = validateAndFixMcqBalance([input], false);
+      return (
+        result.acceptedQuestions.length === 0 &&
+        result.rejectedQuestions.length === 1 &&
+        result.errors.some((issue) =>
+          issue.issue.includes('Giải thích phải tham chiếu đúng nhãn')
+        )
+      );
+    },
+  },
+  {
+    name: 'MCQ: cùng gốc từ bị yêu cầu thay thế nếu không nêu chủ đích',
+    run: () => {
+      const exercise = makeWordStressExercise();
+      exercise.questions[0].options = [
+        { key: 'A', text: 'school' },
+        { key: 'B', text: 'schools' },
+        { key: 'C', text: 'book' },
+        { key: 'D', text: 'foot' },
+      ];
+      const result = validateAndFixMcqBalance([exercise], false);
+      return result.errors.some((issue) => issue.issue.includes('cùng gốc từ'));
+    },
+  },
+  {
+    name: 'MCQ: trùng hoàn toàn vẫn khác lỗi cùng gốc từ',
+    run: () => {
+      const exercise = makeWordStressExercise();
+      exercise.questions[0].options = [
+        { key: 'A', text: 'school' },
+        { key: 'B', text: ' SCHOOL ' },
+        { key: 'C', text: 'book' },
+        { key: 'D', text: 'foot' },
+      ];
+      const result = validateAndFixMcqBalance([exercise], false);
+      return (
+        result.errors.some((issue) => issue.issue.includes('trùng lặp sau khi chuẩn hóa')) &&
+        !result.errors.some((issue) => issue.issue.includes('cùng gốc từ'))
+      );
+    },
+  },
+  {
     name: 'Integration: sửa đáp án sau PASS sẽ tính lại và từ chối',
     run: () => {
       const changed = makeWordStressExercise('A. concentrate');
@@ -261,7 +371,8 @@ const tests: Array<{ name: string; run: () => boolean }> = [
           word,
         })),
       };
-      adjusted.questions[0].explanation = 'Updated by AI adjustment.';
+      adjusted.questions[0].explanation =
+        'A. interact; B. concentrate; C. recognise; D. cultivate. A. interact has third-syllable primary stress; B, C and D have first-syllable primary stress.';
       const result = mergeValidatedExerciseUpdate(original, adjusted);
       return (
         result.acceptedCount === 1 &&
@@ -312,16 +423,17 @@ const tests: Array<{ name: string; run: () => boolean }> = [
     },
   },
   {
-    name: 'Integration: Grammar không bị áp dụng Word Stress validator',
+    name: 'Integration: Grammar không chạy Word Stress và chờ MCQ reviewer độc lập',
     run: () => {
       const exercise = makeWordStressExercise();
       exercise.exerciseType = 'Grammar';
       exercise.questions[0].semanticCandidate = undefined;
       const result = validateAndFixMcqBalance([exercise], false);
       return (
-        result.acceptedQuestions.length === 1 &&
-        result.reviewQuestions.length === 0 &&
-        result.acceptedQuestions[0].semanticValidation === undefined
+        result.acceptedQuestions.length === 0 &&
+        result.reviewQuestions.length === 1 &&
+        result.reviewQuestions[0].semanticValidation === undefined &&
+        result.reviewQuestions[0].mcqValidation?.status === 'REVIEW_REQUIRED'
       );
     },
   },
