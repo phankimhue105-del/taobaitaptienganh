@@ -365,6 +365,35 @@ const tests: Array<{ name: string; run: () => void }> = [
       assert.equal('explanation' in input, false);
     },
   },
+  {
+    name: 'unchanged reviewer results are reused without another request',
+    run: () => {
+      const exercise = makeExercise();
+      const question = review(
+        exercise,
+        makeFinding(exercise, exercise.questions[0])
+      );
+      assert.equal(
+        collectMcqReviewerInputs([makeExercise(question)]).length,
+        0
+      );
+    },
+  },
+  {
+    name: 'ambiguous reviewer finding stays REVIEW_REQUIRED',
+    run: () => {
+      const question = makeQuestion({ prompt: 'Choose the best answer.' });
+      const exercise = makeExercise(question);
+      const result = review(
+        exercise,
+        makeFinding(exercise, question, ['A'], {
+          clarity: 'ambiguous',
+          clarityEvidence: 'The prompt does not specify the criterion.',
+        })
+      );
+      assert.equal(result.mcqValidation?.status, 'REVIEW_REQUIRED');
+    },
+  },
 ];
 
 let passed = 0;
