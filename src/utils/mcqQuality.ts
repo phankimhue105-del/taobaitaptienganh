@@ -21,7 +21,7 @@ import {
 import {
   verifiedPronunciationCatalog,
   verifiedStressCatalog,
-} from '../data/verifiedPronunciationCatalog';
+} from '../data/verifiedPronunciationCatalog.js';
 import {
   getCurrentMcqValidation,
   getMcqReviewFingerprint,
