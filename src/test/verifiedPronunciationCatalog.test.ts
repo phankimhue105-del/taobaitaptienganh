@@ -12,6 +12,7 @@ import {
 } from '../utils/semanticQuality';
 import type { ExerciseResult, QuestionItem } from '../types';
 import { mergeValidatedExerciseUpdate, validateAndFixMcqBalance } from '../utils/mcqQuality';
+import { collectMcqReviewerInputs } from '../utils/mcqReview';
 
 function makeWordStressExercise(correctAnswer = 'D. interact'): ExerciseResult {
   const question: QuestionItem = {
@@ -195,6 +196,9 @@ const tests: Array<{ name: string; run: () => boolean }> = [
       return (
         result.acceptedQuestions.length === 1 &&
         result.acceptedQuestions[0].semanticValidation?.status === 'passed' &&
+        result.acceptedQuestions[0].mcqValidation?.status === 'PASS' &&
+        result.acceptedQuestions[0].mcqValidation?.source === 'INTERNAL_VALIDATOR' &&
+        collectMcqReviewerInputs(result.exercises).length === 0 &&
         result.acceptedQuestions[0].correctAnswer === 'D. interact'
       );
     },
@@ -316,6 +320,7 @@ const tests: Array<{ name: string; run: () => boolean }> = [
       return (
         result.acceptedQuestions.length === 0 &&
         result.rejectedQuestions.length === 1 &&
+        result.rejectedQuestions[0].mcqValidation?.status === 'REJECT' &&
         result.errors.some((issue) => issue.issue.includes('AI khai báo A'))
       );
     },
@@ -417,6 +422,8 @@ const tests: Array<{ name: string; run: () => boolean }> = [
       return (
         result.reviewQuestions.length === 1 &&
         result.acceptedQuestions.length === 0 &&
+        result.reviewQuestions[0].mcqValidation?.status === 'REVIEW_REQUIRED' &&
+        result.reviewQuestions[0].mcqValidation?.source === 'INTERNAL_VALIDATOR' &&
         result.exercises[0].questions[0].semanticValidation?.status === 'manual_review' &&
         result.exercises[0].questions[0].semanticValidation?.message.includes('giáo viên kiểm tra thủ công') === true
       );
