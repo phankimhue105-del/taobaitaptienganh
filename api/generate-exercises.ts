@@ -1,4 +1,4 @@
-import { generateExercisesService, parseAndFormatAIError } from '../src/server/aiService.ts';
+import { generateExercisesService, parseAndFormatAIError } from '../src/server/aiService.js';
 
 export const config = {
   api: {
