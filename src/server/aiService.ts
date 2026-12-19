@@ -77,8 +77,9 @@ export interface FormattedAIError {
   isDailyQuotaExhausted: boolean;
 }
 
-const GEMINI_ATTEMPT_TIMEOUT_MS = 80_000;
-const GEMINI_RETRY_BUDGET_MS = 240_000;
+const GEMINI_ATTEMPT_TIMEOUT_MS = 40_000;
+const GEMINI_RETRY_BUDGET_MS = 45_000;
+const MAX_GEMINI_RETRIES = 2;
 
 function isGeminiRequestTimeout(error: unknown): boolean {
   const message =
@@ -124,9 +125,7 @@ export function parseAndFormatAIError(error: any): FormattedAIError {
       rawMsg.includes('GenerateRequestsPerDay') ||
       rawMsg.includes('PerDayPerModel') ||
       rawMsg.includes('free_tier_requests') ||
-      rawMsg.includes('quota metric') ||
-      rawMsg.includes('PerDay') ||
-      rawMsg.includes('Quota exceeded');
+      rawMsg.includes('PerDay');
 
     if (isDaily) {
       return {
@@ -216,12 +215,15 @@ export interface ExtractMaterialsParams {
 }
 
 export async function extractMaterialsService(params: ExtractMaterialsParams) {
+  const serviceStartedAt = Date.now();
   const { text, fileBase64, mimeType, fileName } = params;
 
   if (!text && !fileBase64) {
     throw new Error('Vui lòng cung cấp văn bản học liệu hoặc tệp (Word, PDF, JPG, PNG).');
   }
 
+  const inputPreparationStartedAt = Date.now();
+  console.info('[aiService] stage=extract_input_prepare event=start');
   const ai = getAIClient();
   const parts: any[] = [];
   let extractedDocxText = '';
@@ -236,12 +238,19 @@ export async function extractMaterialsService(params: ExtractMaterialsParams) {
     mimeType === 'application/msword';
 
   if (fileBase64 && isDocx) {
+    const docxStartedAt = Date.now();
     try {
       const buffer = Buffer.from(fileBase64, 'base64');
       const docResult = await mammoth.extractRawText({ buffer });
       extractedDocxText = (docResult.value || '').trim();
+      console.info(
+        `[aiService] stage=extract_docx_parse event=success elapsed_ms=${Date.now() - docxStartedAt}`
+      );
     } catch (docxErr) {
-      console.warn('Mammoth docx parse warning:', docxErr);
+      console.warn(
+        `[aiService] stage=extract_docx_parse event=failed elapsed_ms=${Date.now() - docxStartedAt}`,
+        docxErr
+      );
     }
   } else if (fileBase64 && isLegacyWordDoc) {
     parts.push({
@@ -291,7 +300,11 @@ export async function extractMaterialsService(params: ExtractMaterialsParams) {
   if (!combinedInput && !hasInlineData) {
     throw new Error('Không thể trích xuất nội dung từ tệp đã tải lên. Vui lòng kiểm tra tệp hoặc nhập văn bản học liệu.');
   }
+  console.info(
+    `[aiService] stage=extract_input_prepare event=complete elapsed_ms=${Date.now() - inputPreparationStartedAt} inline_parts=${parts.length}`
+  );
 
+  const promptStartedAt = Date.now();
   const extractionPrompt = `
 Hãy phân tích nguồn học liệu sau và trích xuất thông tin sư phạm theo định dạng JSON chuẩn:
 ${combinedInput ? `\n"""\n${combinedInput}\n"""` : ''}
@@ -322,19 +335,28 @@ Yêu cầu xuất ra JSON với các trường:
 `;
 
   parts.push({ text: extractionPrompt });
+  console.info(
+    `[aiService] stage=extract_prompt_build event=complete elapsed_ms=${Date.now() - promptStartedAt}`
+  );
 
-  const response = await ai.models.generateContent({
-    model: getGeminiModel(),
-    contents: { parts },
-    config: {
-      systemInstruction: EXTRACTION_SYSTEM_INSTRUCTION,
-      responseMimeType: 'application/json',
-      thinkingConfig: {
-        thinkingLevel: ThinkingLevel.LOW,
+  const response = await generateContentWithBoundedRetry(
+    ai,
+    {
+      model: getGeminiModel(),
+      contents: { parts },
+      config: {
+        systemInstruction: EXTRACTION_SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
+        },
       },
     },
-  });
+    'extract_materials',
+    serviceStartedAt
+  );
 
+  const responseParseStartedAt = Date.now();
   const resultText = response.text || '{}';
   if (!resultText.trim()) {
     throw new Error('Gemini không trả về dữ liệu phân tích học liệu. Vui lòng thử lại.');
@@ -344,9 +366,15 @@ Yêu cầu xuất ra JSON với các trường:
   try {
     parsedData = JSON.parse(extractJsonFromText(resultText));
   } catch (parseErr: any) {
-    console.error('Lỗi parse JSON khi trích xuất học liệu:', parseErr?.message);
+    console.error(
+      `[aiService] stage=extract_response_parse event=failed elapsed_ms=${Date.now() - responseParseStartedAt}`,
+      parseErr?.message
+    );
     throw new Error('Dữ liệu phân tích từ Gemini không đúng định dạng JSON. Vui lòng thử lại.');
   }
+  console.info(
+    `[aiService] stage=extract_response_parse event=complete elapsed_ms=${Date.now() - responseParseStartedAt}`
+  );
 
   if (!parsedData || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
     throw new Error('Gemini trả về dữ liệu học liệu không hợp lệ. Vui lòng thử lại.');
@@ -356,6 +384,9 @@ Yêu cầu xuất ra JSON với các trường:
     parsedData._rawDocxText = extractedDocxText;
   }
 
+  console.info(
+    `[aiService] stage=extract_service event=complete elapsed_ms=${Date.now() - serviceStartedAt}`
+  );
   return parsedData;
 }
 
@@ -480,7 +511,7 @@ function getGeminiErrorStatus(error: unknown): number | undefined {
 
 function isRetryableGeminiError(error: unknown): boolean {
   const status = getGeminiErrorStatus(error);
-  if (status === 504) return false;
+  if (status !== 429 && status !== 503) return false;
 
   const errorRecord =
     typeof error === 'object' && error !== null
@@ -495,13 +526,13 @@ function isRetryableGeminiError(error: unknown): boolean {
 
   if (status === 429) {
     const isDailyQuota =
-      /GenerateRequestsPerDay|PerDayPerModel|free_tier_requests|quota metric|PerDay|Quota exceeded/i.test(
+      /GenerateRequestsPerDay|PerDayPerModel|free_tier_requests|PerDay/i.test(
         message
       ) || errorRecord?.quotaType === 'daily';
     return !isDailyQuota;
   }
 
-  return status !== undefined && status >= 500 && status < 600;
+  return true;
 }
 
 function createGeminiRetryBudgetError(): Error & { status: number; code: string } {
@@ -511,13 +542,86 @@ function createGeminiRetryBudgetError(): Error & { status: number; code: string 
   });
 }
 
+type GeminiGenerateRequest = Parameters<GoogleGenAI['models']['generateContent']>[0];
+type GeminiGenerateResponse = Awaited<ReturnType<GoogleGenAI['models']['generateContent']>>;
+
+async function generateContentWithBoundedRetry(
+  ai: GoogleGenAI,
+  request: GeminiGenerateRequest,
+  stage: string,
+  startedAt: number
+): Promise<GeminiGenerateResponse> {
+  for (let attempt = 0; attempt <= MAX_GEMINI_RETRIES; attempt++) {
+    const remainingBudgetMs = GEMINI_RETRY_BUDGET_MS - (Date.now() - startedAt);
+    if (remainingBudgetMs <= 0) {
+      throw createGeminiRetryBudgetError();
+    }
+
+    const requestTimeoutMs = Math.min(GEMINI_ATTEMPT_TIMEOUT_MS, remainingBudgetMs);
+    const attemptStartedAt = Date.now();
+    console.info(
+      `[aiService] stage=${stage} event=gemini_attempt_start attempt=${attempt + 1}/${MAX_GEMINI_RETRIES + 1} model=${request.model} timeout_ms=${requestTimeoutMs}`
+    );
+
+    try {
+      const response = await ai.models.generateContent({
+        ...request,
+        config: {
+          ...request.config,
+          httpOptions: {
+            ...request.config?.httpOptions,
+            timeout: requestTimeoutMs,
+            retryOptions: { attempts: 1 },
+          },
+        },
+      });
+      console.info(
+        `[aiService] stage=${stage} event=gemini_attempt_success attempt=${attempt + 1} elapsed_ms=${Date.now() - attemptStartedAt}`
+      );
+      return response;
+    } catch (error) {
+      const status = getGeminiErrorStatus(error);
+      const retryable = isRetryableGeminiError(error);
+      console.warn(
+        `[aiService] stage=${stage} event=gemini_attempt_failed attempt=${attempt + 1}/${MAX_GEMINI_RETRIES + 1} status=${status ?? 'unknown'} elapsed_ms=${Date.now() - attemptStartedAt} retryable=${retryable}`
+      );
+
+      if (!retryable || attempt >= MAX_GEMINI_RETRIES) {
+        throw error;
+      }
+
+      const delayCeilingMs = Math.min(4000, 1000 * 2 ** attempt);
+      const delayMs = Math.floor(Math.random() * (delayCeilingMs + 1));
+      const retryBudgetRemainingMs = GEMINI_RETRY_BUDGET_MS - (Date.now() - startedAt);
+      if (retryBudgetRemainingMs <= delayMs + 1000) {
+        throw createGeminiRetryBudgetError();
+      }
+
+      console.warn(
+        `[aiService] stage=${stage} event=gemini_retry_scheduled status=${status} retry=${attempt + 1}/${MAX_GEMINI_RETRIES} delay_ms=${delayMs} remaining_budget_ms=${retryBudgetRemainingMs}`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  throw createGeminiRetryBudgetError();
+}
+
 export async function generateExercisesService(params: GenerateExercisesParams) {
+  const serviceStartedAt = Date.now();
   const { rawMaterial, extractedData, parameters, examVariant = 1, totalExams = 1 } = params;
 
   if (!parameters || !Array.isArray(parameters) || parameters.length === 0) {
     throw new Error('Chưa có bài tập nào. Vui lòng cấu hình ít nhất một bài tập.');
   }
 
+  const inputPreparationStartedAt = Date.now();
+  const formOrders = parameters
+    .map((parameter: any, index: number) => Number(parameter.order) || index + 1)
+    .join(',');
+  console.info(
+    `[aiService] stage=generate_input_prepare event=start variant=${examVariant}/${totalExams} forms=${parameters.length} form_orders=${formOrders}`
+  );
   const ai = getAIClient();
 
   // Tối ưu hóa payload: Loại bỏ _rawDocxText trùng lặp và rút gọn các trường không thiết yếu
@@ -556,6 +660,10 @@ export async function generateExercisesService(params: GenerateExercisesParams) 
     ),
   ].sort();
 
+  console.info(
+  `[aiService] stage=generate_input_prepare event=complete elapsed_ms=${Date.now() - inputPreparationStartedAt} forms=${parameters.length} requested_questions=${parameters.reduce((sum: number, parameter: any) => sum + (Number(parameter.questionCount) || 0), 0)}`
+  );
+  const promptStartedAt = Date.now();
   const prompt = `
 Dưới đây là thông tin học liệu nguồn và danh sách các bài tập cần biên soạn theo ĐÚNG 8 THAM SỐ KỸ THUẬT:
 
@@ -644,56 +752,27 @@ Trường semanticCandidate là tùy chọn và chỉ dùng cho câu Pronunciati
 }
 `;
 
-  // Disable the SDK's default 5-attempt retry; use a bounded policy below.
-  const maxServerRetries = 2;
-  const generationStartedAt = Date.now();
-  let response: any = null;
-
-  console.log(`[aiService] Bắt đầu sinh Đề ${examVariant}/${totalExams} (Số dạng bài: ${parameters.length})...`);
-
-  for (let attempt = 0; attempt <= maxServerRetries; attempt++) {
-    const remainingBudgetMs = GEMINI_RETRY_BUDGET_MS - (Date.now() - generationStartedAt);
-    if (remainingBudgetMs <= 0) {
-      throw createGeminiRetryBudgetError();
-    }
-
-    try {
-      response = await ai.models.generateContent({
-        model: getGeminiModel(),
-        contents: prompt,
-        config: {
-          httpOptions: {
-            timeout: Math.min(GEMINI_ATTEMPT_TIMEOUT_MS, remainingBudgetMs),
-            retryOptions: { attempts: 1 },
-          },
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
+  console.info(
+    `[aiService] stage=generate_prompt_build event=complete elapsed_ms=${Date.now() - promptStartedAt}`
+  );
+  const response = await generateContentWithBoundedRetry(
+    ai,
+    {
+      model: getGeminiModel(),
+      contents: prompt,
+      config: {
+        systemInstruction: SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.LOW,
         },
-      });
-      break; // Thành công, thoát vòng lặp
-    } catch (err: any) {
-      const status = getGeminiErrorStatus(err);
-      if (isRetryableGeminiError(err) && attempt < maxServerRetries) {
-        const delayCeilingMs = Math.min(4000, 1000 * 2 ** attempt);
-        const delayMs = Math.floor(Math.random() * (delayCeilingMs + 1));
-        const retryBudgetRemainingMs =
-          GEMINI_RETRY_BUDGET_MS - (Date.now() - generationStartedAt);
-        if (retryBudgetRemainingMs <= delayMs + 1000) {
-          throw createGeminiRetryBudgetError();
-        }
-        console.warn(
-          `[aiService] Gemini ${status} tạm thời. Thử lại lần ${attempt + 1}/${maxServerRetries} sau ${delayMs}ms...`
-        );
-        await new Promise((res) => setTimeout(res, delayMs));
-        continue;
-      }
-      throw err;
-    }
-  }
+      },
+    },
+    `generate_exercises_${examVariant}_forms_${formOrders.replace(/,/g, '-')}`,
+    serviceStartedAt
+  );
 
+  const responseParseStartedAt = Date.now();
   const rawResult = (response?.text || '').trim();
   const cleanedJson = extractJsonFromText(rawResult);
 
@@ -701,17 +780,29 @@ Trường semanticCandidate là tùy chọn và chỉ dùng cho câu Pronunciati
   try {
     parsed = JSON.parse(cleanedJson);
   } catch (parseErr: any) {
-    console.error(`[aiService] Lỗi parse JSON cho Đề ${examVariant}/${totalExams}:`, parseErr?.message);
+    console.error(
+      `[aiService] stage=generate_response_parse event=failed elapsed_ms=${Date.now() - responseParseStartedAt} variant=${examVariant}/${totalExams}`,
+      parseErr?.message
+    );
     throw new Error(`Định dạng JSON từ AI không hợp lệ cho Đề ${examVariant}: ${parseErr?.message || 'Lỗi cú pháp'}`);
   }
+  console.info(
+    `[aiService] stage=generate_response_parse event=complete elapsed_ms=${Date.now() - responseParseStartedAt}`
+  );
 
+  const normalizationStartedAt = Date.now();
   const normalized = normalizeExercisesPayload(parsed);
-  console.log(`[aiService] Hoàn tất sinh Đề ${examVariant}/${totalExams}. Số bài tập trích xuất: ${normalized.exercises.length}.`);
+  console.info(
+    `[aiService] stage=generate_normalize event=complete elapsed_ms=${Date.now() - normalizationStartedAt} exercises=${normalized.exercises.length}`
+  );
 
   if (normalized.exercises.length === 0) {
     console.warn(`[aiService] CẢNH BÁO: Không có bài tập nào cho Đề ${examVariant}/${totalExams}. Các keys có trong JSON:`, Object.keys(parsed || {}));
   }
 
+  console.info(
+    `[aiService] stage=generate_service event=complete elapsed_ms=${Date.now() - serviceStartedAt}`
+  );
   return normalized;
 }
 
@@ -811,19 +902,31 @@ export async function reviewMcqService(
 ): Promise<McqReviewerFinding[]> {
   if (questions.length === 0) return [];
 
+  const serviceStartedAt = Date.now();
+  const promptStartedAt = Date.now();
+  const contents = JSON.stringify(questions);
+  console.info(
+    `[aiService] stage=review_prompt_build event=complete elapsed_ms=${Date.now() - promptStartedAt} questions=${questions.length}`
+  );
   const ai = getAIClient();
-  const response = await ai.models.generateContent({
-    model: process.env.GEMINI_REVIEWER_MODEL || getGeminiModel(),
-    contents: JSON.stringify(questions),
-    config: {
-      systemInstruction: MCQ_REVIEW_SYSTEM_INSTRUCTION,
-      responseMimeType: 'application/json',
-      thinkingConfig: {
-        thinkingLevel: ThinkingLevel.MEDIUM,
+  const response = await generateContentWithBoundedRetry(
+    ai,
+    {
+      model: process.env.GEMINI_REVIEWER_MODEL || getGeminiModel(),
+      contents,
+      config: {
+        systemInstruction: MCQ_REVIEW_SYSTEM_INSTRUCTION,
+        responseMimeType: 'application/json',
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.MEDIUM,
+        },
       },
     },
-  });
+    'review_mcq',
+    serviceStartedAt
+  );
 
+  const responseParseStartedAt = Date.now();
   const responseText = response.text || '';
   if (!responseText.trim()) {
     throw new Error('AI reviewer không trả về nội dung kiểm định.');
@@ -834,5 +937,11 @@ export async function reviewMcqService(
   if (findings.length === 0) {
     throw new Error('AI reviewer không trả về kết quả có cấu trúc hợp lệ.');
   }
+  console.info(
+    `[aiService] stage=review_response_parse event=complete elapsed_ms=${Date.now() - responseParseStartedAt} findings=${findings.length}`
+  );
+  console.info(
+    `[aiService] stage=review_service event=complete elapsed_ms=${Date.now() - serviceStartedAt}`
+  );
   return findings;
 }
