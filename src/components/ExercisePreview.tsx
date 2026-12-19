@@ -239,6 +239,7 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
     exercises.length > 0 &&
     exportBlockers.rejectedCount === 0 &&
     exportBlockers.reviewCount === 0;
+  const canOpenWordExport = exercises.length > 0;
 
   return (
     <div className="space-y-6">
@@ -956,20 +957,20 @@ export const ExercisePreview: React.FC<ExercisePreviewProps> = ({
           </button>
           <button
             onClick={() => {
-              if (!canExportExam()) {
-                alert('Không thể xuất đề: có câu REJECT hoặc REVIEW_REQUIRED.');
+              if (!canOpenWordExport) {
+                alert('Chưa có câu hỏi để xuất file Word.');
                 return;
               }
               onExportWord();
             }}
-            disabled={!canExportExam()}
+            disabled={!canOpenWordExport}
             title={
-              canExportExam()
-                ? 'Xuất đề đã kiểm định'
-                : `${exportBlockers.rejectedCount} REJECT; ${exportBlockers.reviewCount} REVIEW_REQUIRED`
+              canOpenWordExport
+                ? 'Mở xuất Word; REVIEW_REQUIRED vẫn được xuất và câu REJECT sẽ bị loại'
+                : 'Chưa có câu hỏi để xuất'
             }
             className={`flex items-center space-x-2 px-6 py-2 rounded-xl text-xs font-extrabold text-white transition shadow-lg ${
-              canExportExam()
+              canOpenWordExport
                 ? 'bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 shadow-emerald-500/30'
                 : 'bg-slate-400 cursor-not-allowed shadow-none'
             }`}
