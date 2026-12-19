@@ -24,6 +24,7 @@ import {
 } from '../data/verifiedPronunciationCatalog';
 import {
   getCurrentMcqValidation,
+  getMcqReviewFingerprint,
   isReviewableSingleAnswerMcq,
 } from './mcqReview';
 
@@ -451,6 +452,12 @@ function isSemanticExercise(exerciseType: string): boolean {
 }
 
 function isMissingSemanticEvidence(error: SemanticQualityError): boolean {
+  if (
+    error.code === 'GRAPHEME_SPAN_INVALID' &&
+    !error.message.toLocaleLowerCase('en-US').includes('thiếu span')
+  ) {
+    return false;
+  }
   return new Set<SemanticErrorCode>([
     'SEMANTIC_DATA_MISSING',
     'SOURCE_NOT_VERIFIED',
@@ -462,6 +469,30 @@ function isMissingSemanticEvidence(error: SemanticQualityError): boolean {
     'GRAPHEME_SPAN_INVALID',
     'SYLLABLE_COUNT_MISSING',
     'STRESS_DATA_MISSING',
+    'VARIANT_AMBIGUOUS',
+    'SYLLABLE_COUNT_MISMATCH',
+    'GRAPHEME_SPAN_INVALID',
+  ]).has(error.code);
+}
+
+function isSemanticContradiction(error: SemanticQualityError): boolean {
+  if (
+    error.code === 'SEMANTIC_DATA_MISSING' &&
+    /candidate|không tìm thấy lựa chọn|nội dung lựa chọn|câu phải có đúng/i.test(error.message)
+  ) {
+    return true;
+  }
+  if (
+    error.code === 'GRAPHEME_SPAN_INVALID' &&
+    error.message.toLocaleLowerCase('en-US').includes('thiếu span')
+  ) {
+    return false;
+  }
+  return new Set<SemanticErrorCode>([
+    'AI_ANSWER_MISMATCH',
+    'EXPLANATION_MISMATCH',
+    'IPA_PATTERN_NOT_3_PLUS_1',
+    'STRESS_PATTERN_NOT_3_PLUS_1',
   ]).has(error.code);
 }
 
@@ -508,18 +539,19 @@ function validateSemanticQuestion(
   if (!q.semanticCandidate) {
     const message = 'Thiếu dữ liệu từ, POS hoặc accent trong semanticCandidate.';
     addIssue(issues, exerciseId, exerciseTitle, questionNumber, message, 'dictionary');
-    const status = getSemanticExerciseKind(ex.exerciseType) === 'pronunciation'
-      ? 'manual_review'
-      : 'invalid';
     return {
-      status,
+      status: 'manual_review',
       question: {
         ...q,
         semanticValidation: {
-          status: status === 'manual_review' ? 'manual_review' : 'invalid',
-          message: status === 'manual_review'
-            ? `Chưa đủ dữ liệu để kiểm định – cần giáo viên kiểm tra thủ công. ${message}`
-            : `Không hợp lệ – ${message}`,
+          status: 'manual_review',
+          message: `Chưa đủ dữ liệu để kiểm định – cần giáo viên kiểm tra thủ công. ${message}`,
+        },
+        mcqValidation: {
+          status: 'REVIEW_REQUIRED',
+          source: 'INTERNAL_VALIDATOR',
+          message,
+          contentFingerprint: getMcqReviewFingerprint(ex, q),
         },
       },
     };
@@ -531,7 +563,17 @@ function validateSemanticQuestion(
     addIssue(issues, exerciseId, exerciseTitle, questionNumber, message, 'dictionary');
     return {
       status: 'invalid',
-      question: { ...q, semanticValidation: { status: 'invalid', message: `Không hợp lệ – ${message}` } },
+      question: {
+        ...q,
+        semanticValidation: { status: 'invalid', message: `Không hợp lệ – ${message}` },
+        mcqValidation: {
+          status: 'REJECT',
+          source: 'INTERNAL_VALIDATOR',
+          message,
+          contentFingerprint: getMcqReviewFingerprint(ex, q),
+          findings: [message],
+        },
+      },
     };
   }
 
@@ -541,9 +583,9 @@ function validateSemanticQuestion(
       ...q.semanticCandidate,
       options: q.semanticCandidate.options.map((candidateOption) => {
         const option =
-          (candidateOption.optionId &&
-            q.options?.find((item) => item.id === candidateOption.optionId)) ||
-          q.options?.find((item) => item.key === candidateOption.key);
+          candidateOption.optionId
+            ? q.options?.find((item) => item.id === candidateOption.optionId)
+            : q.options?.find((item) => item.key === candidateOption.key);
         return option
           ? { ...candidateOption, key: option.key }
           : candidateOption;
@@ -570,18 +612,28 @@ function validateSemanticQuestion(
   }
 
   if (result.valid) {
+    const fingerprint = getMcqReviewFingerprint(ex, q);
     return {
       status: 'passed',
       question: {
         ...q,
         semanticValidation: { status: 'passed', message: 'Đã kiểm định ngữ nghĩa hợp lệ.' },
+        mcqValidation: {
+          status: 'PASS',
+          source: 'INTERNAL_VALIDATOR',
+          message: 'Đáp án duy nhất được tính từ dữ liệu phát âm/trọng âm đã xác minh.',
+          contentFingerprint: fingerprint,
+        },
       },
     };
   }
 
-  const manualReview = q.semanticCandidate.kind === 'pronunciation' &&
+  const manualReview =
+    !result.errors.some(isSemanticContradiction) &&
     result.errors.some(isMissingSemanticEvidence);
   const reasons = result.errors.map((error) => error.message).join(' ');
+  const fingerprint = getMcqReviewFingerprint(ex, q);
+  const status = manualReview ? 'REVIEW_REQUIRED' : 'REJECT';
   return {
     status: manualReview ? 'manual_review' : 'invalid',
     question: {
@@ -591,6 +643,15 @@ function validateSemanticQuestion(
         message: manualReview
           ? `Chưa đủ dữ liệu để kiểm định – cần giáo viên kiểm tra thủ công. ${reasons}`
           : `Không hợp lệ – ${reasons}`,
+      },
+      mcqValidation: {
+        status,
+        source: 'INTERNAL_VALIDATOR',
+        message: manualReview
+          ? `Chưa đủ dữ liệu xác minh: ${reasons}`
+          : `Validator phát hiện mâu thuẫn xác định: ${reasons}`,
+        contentFingerprint: fingerprint,
+        findings: result.errors.map((error) => error.message),
       },
     },
   };
