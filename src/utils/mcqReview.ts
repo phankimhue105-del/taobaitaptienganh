@@ -7,7 +7,7 @@ import type {
   McqValidationState,
   QuestionItem,
 } from '../types';
-import { CEFR_LEVELS } from '../types';
+import { CEFR_LEVELS } from '../types.js';
 
 export interface McqReviewerInput {
   exerciseId: string;
