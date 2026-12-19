@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   X,
   Download,
@@ -12,7 +12,7 @@ import {
   Table2,
 } from 'lucide-react';
 import { ExerciseResult, ExamHeaderInfo, ExerciseParameter } from '../types';
-import { generateWordDocument, prepareWordExport } from '../utils/docxExport';
+import { generateWordDocument } from '../utils/docxExport';
 import { generateMatrixDocument } from '../utils/matrixExport';
 
 function downloadBlob(blob: Blob, fileName: string) {
@@ -95,8 +95,7 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
     message: string;
   } | null>(null);
   const exportLock = useRef(false);
-  const wordExportPlan = useMemo(() => prepareWordExport(exercises), [exercises]);
-  const hasExportableQuestions = wordExportPlan.exercises.length > 0;
+  const hasExportableQuestions = exercises.length > 0;
 
   React.useEffect(() => {
     setExportStatus(null);
@@ -109,7 +108,7 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
     if (!hasExportableQuestions) {
       setExportStatus({
         type: 'error',
-        message: 'Không còn câu hỏi hợp lệ để xuất. Hãy sửa hoặc tạo lại các câu REJECT.',
+        message: 'Không có câu hỏi để xuất.',
       });
       return;
     }
