@@ -109,7 +109,7 @@ function cell(
 
 function tcText(
   text: string,
-  opts: { bold?: boolean; size?: number; color?: string; align?: AlignmentType; bgColor?: string; span?: number; width?: number } = {}
+  opts: { bold?: boolean; size?: number; color?: string; align?: (typeof AlignmentType)[keyof typeof AlignmentType]; bgColor?: string; span?: number; width?: number } = {}
 ): TableCell {
   return cell(
     [
