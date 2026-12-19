@@ -11,6 +11,17 @@
  */
 
 import { ExerciseResult, QuestionItem, ExerciseFormat } from '../types';
+import {
+  validatePronunciationQuestion,
+  validateWordStressQuestion,
+  type SemanticErrorCode,
+  type SemanticQualityError,
+  type SemanticValidatorInput,
+} from './semanticQuality';
+import {
+  verifiedPronunciationCatalog,
+  verifiedStressCatalog,
+} from '../data/verifiedPronunciationCatalog';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -21,6 +32,7 @@ export interface QuestionIssue {
   exerciseTitle: string;
   questionNumber: number;
   issue: string;
+  category?: 'structural' | 'pronunciation' | 'wordStress' | 'dictionary';
 }
 
 export interface AnswerDistribution {
@@ -44,6 +56,7 @@ export interface StructuralQualityResult {
   errors: QuestionIssue[];
   rejectedQuestions: unknown[];
   acceptedQuestions: QuestionItem[];
+  reviewQuestions: QuestionItem[];
 }
 
 export interface McqQualityResult extends StructuralQualityResult {
@@ -56,6 +69,7 @@ export interface ExerciseUpdateResult {
   errors: QuestionIssue[];
   acceptedCount: number;
   rejectedCount: number;
+  reviewCount: number;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -302,9 +316,164 @@ function addIssue(
   exerciseId: string,
   exerciseTitle: string,
   questionNumber: number,
-  issue: string
+  issue: string,
+  category: QuestionIssue['category'] = 'structural'
 ) {
-  issues.push({ exerciseId, exerciseTitle, questionNumber, issue });
+  issues.push({ exerciseId, exerciseTitle, questionNumber, issue, category });
+}
+
+type SemanticExerciseKind = 'pronunciation' | 'wordStress' | 'mixed' | undefined;
+
+function getSemanticExerciseKind(exerciseType: string): SemanticExerciseKind {
+  const normalized = exerciseType.toLocaleLowerCase('en-US');
+  const pronunciation =
+    normalized.includes('pronunciation') ||
+    normalized.includes('phát âm') ||
+    normalized.includes('ngữ âm');
+  const wordStress = normalized.includes('word stress') || normalized.includes('trọng âm');
+  if (pronunciation && wordStress) return 'mixed';
+  if (wordStress) return 'wordStress';
+  if (pronunciation) return 'pronunciation';
+  return undefined;
+}
+
+function isSemanticExercise(exerciseType: string): boolean {
+  return getSemanticExerciseKind(exerciseType) !== undefined;
+}
+
+function isMissingSemanticEvidence(error: SemanticQualityError): boolean {
+  return new Set<SemanticErrorCode>([
+    'SEMANTIC_DATA_MISSING',
+    'SOURCE_NOT_VERIFIED',
+    'ACCENT_MISMATCH',
+    'POS_NOT_VERIFIED',
+    'POS_AMBIGUOUS',
+    'IPA_NOT_VERIFIED',
+    'GRAPHEME_MAPPING_MISSING',
+    'GRAPHEME_SPAN_INVALID',
+    'SYLLABLE_COUNT_MISSING',
+    'STRESS_DATA_MISSING',
+  ]).has(error.code);
+}
+
+function semanticErrorCategory(error: SemanticQualityError): QuestionIssue['category'] {
+  if (
+    error.code === 'SOURCE_NOT_VERIFIED' ||
+    error.code === 'ACCENT_MISMATCH' ||
+    error.code === 'POS_NOT_VERIFIED' ||
+    error.code === 'POS_AMBIGUOUS' ||
+    error.code === 'IPA_NOT_VERIFIED' ||
+    error.code === 'GRAPHEME_MAPPING_MISSING' ||
+    error.code === 'SYLLABLE_COUNT_MISSING' ||
+    error.code === 'STRESS_DATA_MISSING'
+  ) {
+    return 'dictionary';
+  }
+  if (error.code === 'IPA_PATTERN_NOT_3_PLUS_1' || error.code === 'VARIANT_AMBIGUOUS') {
+    return 'pronunciation';
+  }
+  if (
+    error.code === 'SYLLABLE_COUNT_MISMATCH' ||
+    error.code === 'STRESS_PATTERN_NOT_3_PLUS_1'
+  ) {
+    return 'wordStress';
+  }
+  return 'pronunciation';
+}
+
+function validateSemanticQuestion(
+  ex: ExerciseResult,
+  q: QuestionItem,
+  questionIndex: number,
+  issues: QuestionIssue[]
+): { status: 'passed' | 'invalid' | 'manual_review' | 'not_applicable'; question: QuestionItem } {
+  if (!isSemanticExercise(ex.exerciseType)) {
+    return { status: 'not_applicable', question: { ...q, semanticValidation: undefined } };
+  }
+
+  const exerciseId = typeof ex.id === 'string' ? ex.id : '';
+  const exerciseTitle = typeof ex.title === 'string' ? ex.title : 'Bài tập';
+  const questionNumber =
+    Number.isInteger(q?.number) && Number(q.number) > 0 ? Number(q.number) : questionIndex + 1;
+
+  if (!q.semanticCandidate) {
+    const message = 'Thiếu dữ liệu từ, POS hoặc accent trong semanticCandidate.';
+    addIssue(issues, exerciseId, exerciseTitle, questionNumber, message, 'dictionary');
+    const status = getSemanticExerciseKind(ex.exerciseType) === 'pronunciation'
+      ? 'manual_review'
+      : 'invalid';
+    return {
+      status,
+      question: {
+        ...q,
+        semanticValidation: {
+          status: status === 'manual_review' ? 'manual_review' : 'invalid',
+          message: status === 'manual_review'
+            ? `Chưa đủ dữ liệu để kiểm định – cần giáo viên kiểm tra thủ công. ${message}`
+            : `Không hợp lệ – ${message}`,
+        },
+      },
+    };
+  }
+
+  const exerciseKind = getSemanticExerciseKind(ex.exerciseType);
+  if (exerciseKind !== 'mixed' && exerciseKind !== q.semanticCandidate.kind) {
+    const message = 'Loại semanticCandidate không khớp với dạng bài.';
+    addIssue(issues, exerciseId, exerciseTitle, questionNumber, message, 'dictionary');
+    return {
+      status: 'invalid',
+      question: { ...q, semanticValidation: { status: 'invalid', message: `Không hợp lệ – ${message}` } },
+    };
+  }
+
+  const input: SemanticValidatorInput = {
+    question: q,
+    candidate: q.semanticCandidate,
+    pronunciationCatalog: verifiedPronunciationCatalog,
+    stressCatalog: verifiedStressCatalog,
+  };
+
+  const result =
+    q.semanticCandidate.kind === 'pronunciation'
+      ? validatePronunciationQuestion(input)
+      : validateWordStressQuestion(input);
+
+  for (const error of result.errors) {
+    addIssue(
+      issues,
+      exerciseId,
+      exerciseTitle,
+      questionNumber,
+      error.message,
+      semanticErrorCategory(error)
+    );
+  }
+
+  if (result.valid) {
+    return {
+      status: 'passed',
+      question: {
+        ...q,
+        semanticValidation: { status: 'passed', message: 'Đã kiểm định ngữ nghĩa hợp lệ.' },
+      },
+    };
+  }
+
+  const manualReview = q.semanticCandidate.kind === 'pronunciation' &&
+    result.errors.some(isMissingSemanticEvidence);
+  const reasons = result.errors.map((error) => error.message).join(' ');
+  return {
+    status: manualReview ? 'manual_review' : 'invalid',
+    question: {
+      ...q,
+      semanticValidation: {
+        status: manualReview ? 'manual_review' : 'invalid',
+        message: manualReview
+          ? `Chưa đủ dữ liệu để kiểm định – cần giáo viên kiểm tra thủ công. ${reasons}`
+          : `Không hợp lệ – ${reasons}`,
+      },
+    },
+  };
 }
 
 function validateQuestion(
@@ -497,6 +666,7 @@ export function validateExerciseData(
   const issues: QuestionIssue[] = [];
   const distributions: AnswerDistribution[] = [];
   const acceptedQuestions: QuestionItem[] = [];
+  const reviewQuestions: QuestionItem[] = [];
   const rejectedQuestions: unknown[] = [];
   let totalShuffled = 0;
   let totalFixed = 0;
@@ -515,38 +685,65 @@ export function validateExerciseData(
         return;
       }
 
-      let finalEx = ex;
-      if (balance && isMultipleChoiceFormat(ex.format)) {
-        const { exercise: balanced, shuffledCount } = balanceExercise(ex);
-        finalEx = balanced;
-        totalShuffled += shuffledCount;
-      }
-
       const acceptedForExercise: QuestionItem[] = [];
+      const acceptedGlobalStart = acceptedQuestions.length;
 
-      finalEx.questions.forEach((question, questionIndex) => {
-        const valid = validateQuestion(finalEx, question, questionIndex, issues);
-        if (valid) {
-          acceptedForExercise.push(question);
-          acceptedQuestions.push(question);
+      ex.questions.forEach((question, questionIndex) => {
+        const structuralValid = validateQuestion(ex, question, questionIndex, issues);
+        const semanticResult = structuralValid
+          ? validateSemanticQuestion(ex, question, questionIndex, issues)
+          : { status: 'invalid' as const, question };
+
+        if (
+          structuralValid &&
+          (semanticResult.status === 'passed' || semanticResult.status === 'not_applicable')
+        ) {
+          acceptedForExercise.push(semanticResult.question);
+          acceptedQuestions.push(semanticResult.question);
+        } else if (structuralValid && semanticResult.status === 'manual_review') {
+          acceptedForExercise.push(semanticResult.question);
+          reviewQuestions.push(semanticResult.question);
         } else {
-          rejectedQuestions.push(question);
+          rejectedQuestions.push(semanticResult.question);
         }
       });
 
-      if (acceptedForExercise.length > 0) {
-        const acceptedExercise = { ...finalEx, questions: acceptedForExercise };
+      let acceptedQuestionsForExercise = acceptedForExercise;
+      let finalEx = { ...ex, questions: acceptedQuestionsForExercise };
+      if (
+        balance &&
+        isMultipleChoiceFormat(ex.format) &&
+        !isSemanticExercise(ex.exerciseType)
+      ) {
+        const { exercise: balanced, shuffledCount } = balanceExercise(finalEx);
+        finalEx = balanced;
+        acceptedQuestionsForExercise = balanced.questions;
+        for (let index = 0; index < acceptedQuestionsForExercise.length; index++) {
+          const acceptedQuestion = acceptedQuestionsForExercise[index];
+          const balancedQuestion = balanced.questions.find(
+            (question) => question.id === acceptedQuestion.id
+          );
+          if (balancedQuestion) {
+            acceptedQuestionsForExercise[index] = balancedQuestion;
+            acceptedQuestions[acceptedGlobalStart + index] = balancedQuestion;
+          }
+        }
+        totalShuffled += shuffledCount;
+      }
+
+      if (acceptedQuestionsForExercise.length > 0) {
+        const acceptedExercise = { ...finalEx, questions: acceptedQuestionsForExercise };
         processedExercises.push(acceptedExercise);
 
         if (isMultipleChoiceFormat(finalEx.format)) {
-          const dist = countDistribution(acceptedForExercise);
+          const dist = countDistribution(acceptedQuestionsForExercise);
           const numOptions = finalEx.format === 'mcq_3' ? 3 : 4;
           distributions.push({
             exerciseId: finalEx.id,
             exerciseTitle: finalEx.title,
             distribution: dist,
             isBalanced: isDistributionBalanced(dist, numOptions),
-            maxConsecutiveAnswers: getMaxConsecutiveAnswers(acceptedForExercise),
+            maxConsecutiveAnswers: getMaxConsecutiveAnswers(acceptedQuestionsForExercise),
           });
         }
       }
@@ -571,6 +768,7 @@ export function validateExerciseData(
     errors: issues,
     rejectedQuestions,
     acceptedQuestions,
+    reviewQuestions,
     report: {
       issues,
       distributions,
@@ -593,13 +791,18 @@ export function mergeValidatedExerciseUpdate(
   updatedExercise: ExerciseResult
 ): ExerciseUpdateResult {
   const validation = validateExerciseData([updatedExercise], false);
-  const acceptedSet = new Set(validation.acceptedQuestions);
+  const validatedQuestions = new Map(
+    [...validation.acceptedQuestions, ...validation.reviewQuestions].map((question) => [
+      question.id,
+      question,
+    ])
+  );
   const updatedQuestions = Array.isArray(updatedExercise?.questions) ? updatedExercise.questions : [];
   const mergedQuestions = updatedQuestions.map((question, index) => {
-    if (acceptedSet.has(question)) {
-      return question;
-    }
-    return originalExercise.questions[index];
+    return (
+      validatedQuestions.get(question.id) ||
+      originalExercise.questions[index]
+    );
   }).filter((question): question is QuestionItem => Boolean(question));
 
   return {
@@ -610,6 +813,7 @@ export function mergeValidatedExerciseUpdate(
     errors: validation.errors,
     acceptedCount: validation.acceptedQuestions.length,
     rejectedCount: validation.rejectedQuestions.length,
+    reviewCount: validation.reviewQuestions.length,
   };
 }
 
@@ -625,4 +829,23 @@ export function formatStructuralQualityMessage(
   const reason = firstIssue?.issue || 'Dữ liệu câu hỏi không đạt kiểm định cấu trúc.';
 
   return `${rejectedCount} câu hỏi không đạt kiểm định cấu trúc. ${questionLabel}${reason}`;
+}
+
+export function formatQualityMessage(errors: QuestionIssue[], rejectedCount: number): string {
+  if (rejectedCount === 0) return '';
+
+  const firstIssue = errors[0];
+  const questionLabel =
+    (firstIssue?.questionNumber ?? 0) > 0 ? `Câu ${firstIssue?.questionNumber}: ` : '';
+  const categoryLabel =
+    firstIssue?.category === 'pronunciation'
+      ? 'Lỗi phát âm. '
+      : firstIssue?.category === 'wordStress'
+        ? 'Lỗi trọng âm. '
+        : firstIssue?.category === 'dictionary'
+          ? 'Thiếu dữ liệu từ điển. '
+          : 'Lỗi cấu trúc. ';
+  const reason = firstIssue?.issue || 'Dữ liệu câu hỏi không đạt kiểm định.';
+
+  return `Không hợp lệ: ${rejectedCount} câu hỏi. ${questionLabel}${categoryLabel}${reason}`;
 }
