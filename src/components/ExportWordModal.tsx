@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import { ExerciseResult, ExamHeaderInfo, ExerciseParameter } from '../types';
 import { generateWordDocument, prepareWordExport } from '../utils/docxExport';
-import { getExerciseExportBlockers } from '../utils/mcqQuality';
 import { generateMatrixDocument } from '../utils/matrixExport';
 
 function downloadBlob(blob: Blob, fileName: string) {
@@ -105,25 +104,6 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
 
   if (!isOpen) return null;
 
-  const canExport = () => {
-    const blockers = getExerciseExportBlockers(exercises);
-    if (
-      exercises.length > 0 &&
-      blockers.rejectedCount === 0 &&
-      blockers.reviewCount === 0
-    ) {
-      return true;
-    }
-
-    const messages = [
-      'Không thể xuất: đề chưa đạt kiểm định chất lượng.',
-      `${blockers.rejectedCount} câu REJECT.`,
-      `${blockers.reviewCount} câu REVIEW_REQUIRED hoặc chưa đủ điều kiện.`,
-    ];
-    alert(messages.join(' '));
-    return false;
-  };
-
   const handleDownloadDocx = async () => {
     if (exportLock.current) return;
     if (!hasExportableQuestions) {
@@ -167,8 +147,6 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
   };
 
   const handleDownloadMatrix = async () => {
-    if (!canExport()) return;
-
     setIsExportingMatrix(true);
     try {
       const blob = await generateMatrixDocument(exercises, parameters, headerInfo);
@@ -184,8 +162,6 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
   };
 
   const handleCopyHtml = () => {
-    if (!canExport()) return;
-
     // Generate clean HTML string suitable for clipboard pasting into Word
     let html = `<html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
     <head><meta charset='utf-8'><title>${headerInfo.testTitle}</title>
@@ -297,26 +273,6 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-6 space-y-4 overflow-y-auto flex-1 text-xs">
-          {(wordExportPlan.rejectedQuestionLabels.length > 0 ||
-            wordExportPlan.reviewQuestionLabels.length > 0) && (
-            <div
-              role="status"
-              className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900 space-y-1"
-            >
-              {wordExportPlan.reviewQuestionLabels.length > 0 && (
-                <p>
-                  <strong>{wordExportPlan.reviewQuestionLabels.length} câu chưa được xác minh</strong>{' '}
-                  (REVIEW_REQUIRED) vẫn sẽ được xuất: {wordExportPlan.reviewQuestionLabels.join(', ')}.
-                </p>
-              )}
-              {wordExportPlan.rejectedQuestionLabels.length > 0 && (
-                <p>
-                  <strong>{wordExportPlan.rejectedQuestionLabels.length} câu REJECT sẽ không được xuất</strong>
-                  : {wordExportPlan.rejectedQuestionLabels.join(', ')}. Vui lòng sửa hoặc tạo lại các câu này.
-                </p>
-              )}
-            </div>
-          )}
           {exportStatus && (
             <div
               role={exportStatus.type === 'error' ? 'alert' : 'status'}
@@ -329,12 +285,6 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
               {exportStatus.message}
             </div>
           )}
-          {!hasExportableQuestions && (
-            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">
-              Không có câu hỏi hợp lệ để xuất. Hãy sửa hoặc tạo lại các câu REJECT.
-            </div>
-          )}
-
           {/* Header Configuration */}
           <div className="space-y-3">
             <h4 className="font-bold text-slate-800 flex items-center space-x-1.5 text-xs uppercase tracking-wider">
