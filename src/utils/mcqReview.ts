@@ -8,7 +8,7 @@ import type {
   QuestionItem,
 } from '../types';
 import { CEFR_LEVELS } from '../types.js';
-import { VERIFIED_DATASET_VERSION } from '../data/verifiedPronunciationCatalog';
+import { VERIFIED_DATASET_VERSION } from '../data/verifiedPronunciationCatalog.js';
 
 export interface McqReviewerInput {
   exerciseId: string;
