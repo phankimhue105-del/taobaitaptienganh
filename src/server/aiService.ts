@@ -697,6 +697,7 @@ QUY TẮC CHẤT LƯỢNG CÂU HỎI TRẮC NGHIỆM (Bắt buộc cho mọi đ�
 15. Với bài trắc nghiệm 3 hoặc 4 phương án, phân bố đáp án đúng giữa các key phù hợp tương đối đồng đều trong từng bài; không để quá 2 câu liên tiếp có cùng key đáp án. Không cố ý đặt đáp án theo một chuỗi lặp lại dễ đoán; ưu tiên tính chính xác nội dung hơn phân bố hình thức.
 16. Với câu Word Stress, chỉ dùng đúng 4 từ đơn có trong danh sách catalog ở trên; cả 4 từ phải cùng POS và accent được ghi trong danh sách. Gắn vào câu trường semanticCandidate gồm kind="wordStress", accent, partOfSpeech, và options [{key, word}] khớp chính xác với bốn option. Đây chỉ là thông tin để ứng dụng tra cứu lại catalog, không phải dữ liệu xác minh. Không tự tạo IPA, số âm tiết, vị trí trọng âm hoặc nguồn.
 17. Với câu Pronunciation, nếu tạo semanticCandidate thì chỉ ghi kind="pronunciation", accent, partOfSpeech, các từ trong options và grapheme/start/end là phần chữ được gạch chân nguyên văn (chỉ số grapheme Unicode); tuyệt đối không tạo phoneme, comparisonKey, mapping hoặc tuyên bố đã xác minh âm. Ứng dụng sẽ chuyển câu sang giáo viên kiểm tra thủ công khi catalog thiếu mapping.
+18. Với Pronunciation/Word Stress, mỗi option là một cặp key+nội dung cố định; correctAnswer và semanticCandidate phải tham chiếu đúng cặp đang hiển thị, không tự sắp xếp lại danh sách khi suy luận đáp án. Explanation phải trích dẫn nguyên văn đủ bốn lựa chọn theo nhãn hiện tại, dạng "A. [nội dung A]; B. [nội dung B]; C. [nội dung C]; D. [nội dung D]", rồi giải thích vì sao lựa chọn đúng khác biệt dựa trên dữ liệu đã xác minh. Không nêu IPA/mapping nếu catalog không có dữ liệu tương ứng.
 ${totalExams > 1 ? `
 NHIỀU ĐỀ – YÊU CẦU ĐẶC BIỆT:
 Đây là ĐỀ SỐ ${examVariant} trong tổng số ${totalExams} đề cần tạo từ cùng nguồn học liệu. Yêu cầu bắt buộc:
@@ -852,6 +853,7 @@ QUY TẮC:
 - Đảm bảo câu hỏi có đáp án chuẩn xác và giải thích rõ ràng.
 - Nếu nội dung Word Stress thay đổi, chỉ dùng từ trong danh sách catalog, cùng POS/accent, và tạo lại semanticCandidate { kind: "wordStress", accent, partOfSpeech, options: [{ key, word }] } khớp chính xác với options. Không tự tạo IPA, số âm tiết, vị trí trọng âm hoặc nguồn.
 - Với Pronunciation, chỉ được đưa grapheme span nguyên văn trong semanticCandidate; không tạo grapheme–phoneme mapping hoặc tuyên bố câu đã kiểm định.
+- Với Pronunciation/Word Stress, giữ nguyên cặp nhãn+nội dung từng option; explanation phải trích đúng cả bốn cặp theo nhãn đang hiển thị và nêu đúng đáp án dựa trên catalog xác minh. Không suy diễn IPA hoặc mapping thiếu dữ liệu.
 - Trả về JSON của DUY NHẤT bài tập đã được cập nhật hoàn chỉnh:
 
 {
