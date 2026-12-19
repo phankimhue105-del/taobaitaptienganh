@@ -735,18 +735,18 @@ export default function App() {
       ? examSets[activeExamIndex].exercises
       : exercises;
   const handleOpenExport = () => {
-    const blockers = getExerciseExportBlockers(currentDisplayExercises);
-    if (
-      blockers.rejectedCount > 0 ||
-      blockers.reviewCount > 0 ||
-      currentDisplayExercises.length === 0
-    ) {
-      showToast(
-        `Chặn xuất: ${blockers.rejectedCount} câu REJECT, ${blockers.reviewCount} câu REVIEW_REQUIRED.`
-      );
+    if (currentDisplayExercises.length === 0) {
+      showToast('Chưa có câu hỏi để xuất file Word.');
       return;
     }
+
+    const blockers = getExerciseExportBlockers(currentDisplayExercises);
     setIsExportModalOpen(true);
+    if (blockers.rejectedCount > 0 || blockers.reviewCount > 0) {
+      showToast(
+        `${blockers.reviewCount} câu REVIEW_REQUIRED vẫn được xuất; ${blockers.rejectedCount} câu REJECT sẽ bị loại khỏi file.`
+      );
+    }
   };
 
   return (
