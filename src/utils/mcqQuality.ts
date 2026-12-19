@@ -124,6 +124,86 @@ function normalizeOptionText(text: string): string {
     .toLocaleLowerCase('en-US');
 }
 
+function ensureStableOptionIds(exercise: ExerciseResult): ExerciseResult {
+  if (!Array.isArray(exercise.questions)) return exercise;
+
+  return {
+    ...exercise,
+    questions: exercise.questions.map((question, questionIndex) => {
+      if (!question || !Array.isArray(question.options)) return question;
+
+      const usedIds = new Set<string>();
+      const options = question.options.map((option, optionIndex) => {
+        const existingId =
+          typeof option?.id === 'string' ? option.id.trim() : '';
+        const generatedId =
+          `${exercise.id}:${question.id || questionIndex + 1}:option:${optionIndex + 1}`;
+        const id =
+          existingId && !usedIds.has(existingId) ? existingId : generatedId;
+        usedIds.add(id);
+        return { ...option, id };
+      });
+
+      const candidate = question.semanticCandidate;
+      const semanticCandidate =
+        candidate && Array.isArray(candidate.options)
+          ? {
+              ...candidate,
+              options: candidate.options.map((candidateOption) => {
+                if (
+                  candidateOption.optionId &&
+                  options.some((option) => option.id === candidateOption.optionId)
+                ) {
+                  return candidateOption;
+                }
+
+                const textMatches = options.filter(
+                  (option) =>
+                    normalizeOptionText(option.text) ===
+                    normalizeOptionText(candidateOption.word)
+                );
+                const matchedOption =
+                  textMatches.length === 1
+                    ? textMatches[0]
+                    : options.find((option) => option.key === candidateOption.key);
+                return matchedOption
+                  ? { ...candidateOption, optionId: matchedOption.id }
+                  : candidateOption;
+              }),
+            }
+          : candidate;
+
+      return { ...question, options, semanticCandidate };
+    }),
+  };
+}
+
+function getSimpleInflectionBase(text: string): string | undefined {
+  const word = normalizeOptionText(text);
+  if (!/^[a-z]+$/.test(word)) return undefined;
+  if (word.length > 4 && /[^aeiou]ies$/.test(word)) {
+    return `${word.slice(0, -3)}y`;
+  }
+  if (word.length > 4 && /(ches|shes|xes|zes|sses)$/.test(word)) {
+    return word.slice(0, -2);
+  }
+  if (word.length > 3 && /s$/.test(word) && !/(ss|us|is)$/.test(word)) {
+    return word.slice(0, -1);
+  }
+  return word;
+}
+
+function hasExplicitMorphologyIntent(exercise: ExerciseResult, question: QuestionItem): boolean {
+  const context = [
+    exercise.focus,
+    exercise.instruction,
+    question.prompt,
+  ].join(' ');
+  return /\b(singular|plural|inflection|inflected|word forms?|morphology|third[- ]person)\b|số ít|số nhiều|dạng (?:số )?nhiều|chia động từ/i.test(
+    context
+  );
+}
+
 function parseAnswerText(correctAnswer: string): { key: string; text?: string } {
   const answer = correctAnswer.trim();
 
@@ -194,6 +274,14 @@ function shuffleOptionsToKey(q: QuestionItem, targetKey: string, numOptions: num
     ...opt,
     key: expectedKeys[idx],
   }));
+  const keyMap = new Map(
+    q.options.map((option, index) => [
+      option.key,
+      newOptions.find((newOption) =>
+        option.id ? newOption.id === option.id : newOption === shuffled[index]
+      )?.key || option.key,
+    ])
+  );
 
   const answerHasText = /^\s*[A-Da-d][.)]\s*/.test(q.correctAnswer);
   const newCorrectAnswer = answerHasText
@@ -204,7 +292,24 @@ function shuffleOptionsToKey(q: QuestionItem, targetKey: string, numOptions: num
     ...q,
     options: newOptions,
     correctAnswer: newCorrectAnswer,
+    explanation: remapOptionLabels(q.explanation, keyMap),
   };
+}
+
+function remapOptionLabels(
+  explanation: string,
+  keyMap: ReadonlyMap<string, string>
+): string {
+  const token = (key: string) => `\u0000${key}\u0000`;
+  const protectKey = (_match: string, key: string) => token(key.toUpperCase());
+  const protectedExplanation = explanation
+    .replace(/\boption\s+([A-D])\b/gi, protectKey)
+    .replace(/\b([A-D])(?=[.)]\s)/gi, protectKey)
+    .replace(/\(([A-D])\)/gi, protectKey);
+
+  return protectedExplanation.replace(/\u0000([A-D])\u0000/g, (_match, key: string) =>
+    keyMap.get(key) || key
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -432,7 +537,18 @@ function validateSemanticQuestion(
 
   const input: SemanticValidatorInput = {
     question: q,
-    candidate: q.semanticCandidate,
+    candidate: {
+      ...q.semanticCandidate,
+      options: q.semanticCandidate.options.map((candidateOption) => {
+        const option =
+          (candidateOption.optionId &&
+            q.options?.find((item) => item.id === candidateOption.optionId)) ||
+          q.options?.find((item) => item.key === candidateOption.key);
+        return option
+          ? { ...candidateOption, key: option.key }
+          : candidateOption;
+      }),
+    },
     pronunciationCatalog: verifiedPronunciationCatalog,
     stressCatalog: verifiedStressCatalog,
   };
@@ -540,6 +656,7 @@ function validateQuestion(
 
   const keysSeen = new Set<string>();
   const optionTextsSeen = new Set<string>();
+  const normalizedOptions: Array<{ key: string; text: string }> = [];
 
   for (const option of q.options) {
     if (!option || typeof option !== 'object') {
@@ -565,6 +682,27 @@ function validateQuestion(
       reject(`Có phương án trùng lặp sau khi chuẩn hóa: "${option.text.trim()}".`);
     }
     optionTextsSeen.add(normalizedText);
+    normalizedOptions.push({ key, text: normalizedText });
+  }
+
+  if (!hasExplicitMorphologyIntent(ex, q)) {
+    for (let left = 0; left < normalizedOptions.length; left++) {
+      for (let right = left + 1; right < normalizedOptions.length; right++) {
+        const first = normalizedOptions[left];
+        const second = normalizedOptions[right];
+        const firstBase = getSimpleInflectionBase(first.text);
+        const secondBase = getSimpleInflectionBase(second.text);
+        if (
+          first.text !== second.text &&
+          firstBase &&
+          firstBase === secondBase
+        ) {
+          reject(
+            `Phương án ${first.key} và ${second.key} có thể cùng gốc từ ("${first.text}" / "${second.text}"); hãy thay một phương án hoặc nêu rõ mục tiêu sư phạm về dạng từ.`
+          );
+        }
+      }
+    }
   }
 
   const missingKeys = expectedKeys.filter((key) => !keysSeen.has(key));
@@ -681,7 +819,7 @@ export function validateExerciseData(
     addIssue(issues, '', 'Dữ liệu bài tập', 0, 'Danh sách bài tập không hợp lệ.');
   } else {
     exercises.forEach((rawExercise, exerciseIndex) => {
-      const ex = rawExercise as ExerciseResult;
+      let ex = rawExercise as ExerciseResult;
       const exerciseValid = validateExerciseStructure(ex, exerciseIndex, issues);
 
       if (!exerciseValid || !Array.isArray(ex.questions)) {
@@ -689,6 +827,7 @@ export function validateExerciseData(
         return;
       }
 
+      ex = ensureStableOptionIds(ex);
       const acceptedForExercise: QuestionItem[] = [];
       const acceptedGlobalStart = acceptedQuestions.length;
 
