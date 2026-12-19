@@ -1,10 +1,10 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { verifiedStressCatalog } from '../data/verifiedPronunciationCatalog';
+import { verifiedStressCatalog } from '../data/verifiedPronunciationCatalog.js';
 import type { McqReviewerFinding } from '../types';
 import {
   parseMcqReviewerFindings,
   type McqReviewerInput,
-} from '../utils/mcqReview';
+} from '../utils/mcqReview.js';
 // @ts-ignore
 import mammoth from 'mammoth';
 
@@ -77,6 +77,9 @@ export interface FormattedAIError {
   isDailyQuotaExhausted: boolean;
 }
 
+const GEMINI_ATTEMPT_TIMEOUT_MS = 80_000;
+const GEMINI_RETRY_BUDGET_MS = 240_000;
+
 function isGeminiRequestTimeout(error: unknown): boolean {
   const message =
     error instanceof Error
@@ -104,12 +107,15 @@ export function parseAndFormatAIError(error: any): FormattedAIError {
   const is503 = status === 503 || rawMsg.includes('503') || rawMsg.includes('UNAVAILABLE') || rawMsg.includes('overloaded');
 
   if (status === 504) {
+    const retryBudgetExceeded = error?.code === 'GEMINI_RETRY_BUDGET_EXCEEDED';
     return {
       status: 504,
-      code: 'GEMINI_REQUEST_TIMEOUT',
+      code: retryBudgetExceeded ? 'GEMINI_RETRY_BUDGET_EXCEEDED' : 'GEMINI_REQUEST_TIMEOUT',
       model,
       isDailyQuotaExhausted: false,
-      message: `Gemini không phản hồi trong thời gian chờ tối đa. Yêu cầu có thể đã được xử lý nhưng phản hồi đến trễ; hệ thống không tự gửi lại để tránh tạo trùng. Dữ liệu học liệu và cấu hình của bạn vẫn được giữ nguyên. Vui lòng đợi một chút trước khi chủ động thử lại.`,
+      message: retryBudgetExceeded
+        ? 'Đã hết tổng thời gian cho phép để thử lại Gemini. Yêu cầu chưa được gửi thêm lần nữa; dữ liệu học liệu và cấu hình của bạn vẫn được giữ nguyên.'
+        : 'Gemini không phản hồi trong thời gian chờ tối đa. Yêu cầu có thể đã được xử lý nhưng phản hồi đến trễ; hệ thống không tự gửi lại để tránh tạo trùng. Dữ liệu học liệu và cấu hình của bạn vẫn được giữ nguyên. Vui lòng đợi một chút trước khi chủ động thử lại.',
     };
   }
 
@@ -498,6 +504,13 @@ function isRetryableGeminiError(error: unknown): boolean {
   return status !== undefined && status >= 500 && status < 600;
 }
 
+function createGeminiRetryBudgetError(): Error & { status: number; code: string } {
+  return Object.assign(new Error('Gemini retry budget exceeded.'), {
+    status: 504,
+    code: 'GEMINI_RETRY_BUDGET_EXCEEDED',
+  });
+}
+
 export async function generateExercisesService(params: GenerateExercisesParams) {
   const { rawMaterial, extractedData, parameters, examVariant = 1, totalExams = 1 } = params;
 
@@ -633,18 +646,24 @@ Trường semanticCandidate là tùy chọn và chỉ dùng cho câu Pronunciati
 
   // Disable the SDK's default 5-attempt retry; use a bounded policy below.
   const maxServerRetries = 2;
+  const generationStartedAt = Date.now();
   let response: any = null;
 
   console.log(`[aiService] Bắt đầu sinh Đề ${examVariant}/${totalExams} (Số dạng bài: ${parameters.length})...`);
 
   for (let attempt = 0; attempt <= maxServerRetries; attempt++) {
+    const remainingBudgetMs = GEMINI_RETRY_BUDGET_MS - (Date.now() - generationStartedAt);
+    if (remainingBudgetMs <= 0) {
+      throw createGeminiRetryBudgetError();
+    }
+
     try {
       response = await ai.models.generateContent({
         model: getGeminiModel(),
         contents: prompt,
         config: {
           httpOptions: {
-            timeout: 80_000,
+            timeout: Math.min(GEMINI_ATTEMPT_TIMEOUT_MS, remainingBudgetMs),
             retryOptions: { attempts: 1 },
           },
           systemInstruction: SYSTEM_INSTRUCTION,
@@ -660,6 +679,11 @@ Trường semanticCandidate là tùy chọn và chỉ dùng cho câu Pronunciati
       if (isRetryableGeminiError(err) && attempt < maxServerRetries) {
         const delayCeilingMs = Math.min(4000, 1000 * 2 ** attempt);
         const delayMs = Math.floor(Math.random() * (delayCeilingMs + 1));
+        const retryBudgetRemainingMs =
+          GEMINI_RETRY_BUDGET_MS - (Date.now() - generationStartedAt);
+        if (retryBudgetRemainingMs <= delayMs + 1000) {
+          throw createGeminiRetryBudgetError();
+        }
         console.warn(
           `[aiService] Gemini ${status} tạm thời. Thử lại lần ${attempt + 1}/${maxServerRetries} sau ${delayMs}ms...`
         );
