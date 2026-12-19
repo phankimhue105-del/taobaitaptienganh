@@ -15,7 +15,7 @@ import {
   convertInchesToTwip,
 } from 'docx';
 import { ExerciseResult, ExamHeaderInfo } from '../types';
-import { parseCorrectKey, validateExerciseData } from './mcqQuality';
+import { parseCorrectKey } from './mcqQuality';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants – chuẩn định dạng Bộ GD&ĐT
@@ -175,63 +175,10 @@ export interface DocxExportOptions {
   headerInfo: ExamHeaderInfo;
 }
 
-export interface WordExportPlan {
-  exercises: ExerciseResult[];
-  rejectedQuestionLabels: string[];
-  reviewQuestionLabels: string[];
-}
-
-export function prepareWordExport(exercises: ExerciseResult[]): WordExportPlan {
-  const validation = validateExerciseData(exercises, false);
-  const rejectedReferences = new Set(validation.rejectedQuestions);
-  const rejectedIds = new Set(
-    validation.rejectedQuestions.flatMap((question) => {
-      if (!question || typeof question !== 'object' || !('id' in question)) return [];
-      const id = (question as { id?: unknown }).id;
-      return typeof id === 'string' ? [id] : [];
-    })
-  );
-  const reviewIds = new Set(validation.reviewQuestions.map((question) => question.id));
-  const rejectedQuestionLabels: string[] = [];
-  const reviewQuestionLabels: string[] = [];
-
-  const filteredExercises = exercises
-    .map((exercise, exerciseIndex) => {
-      const questions = exercise.questions.filter((question, questionIndex) => {
-        const rejected =
-          rejectedReferences.has(question) || rejectedIds.has(question.id);
-        const label = `${exercise.title || `Bài ${exerciseIndex + 1}`} – Câu ${
-          question.number || questionIndex + 1
-        }`;
-
-        if (rejected) {
-          rejectedQuestionLabels.push(label);
-          return false;
-        }
-        if (reviewIds.has(question.id)) reviewQuestionLabels.push(label);
-        return true;
-      });
-
-      return { ...exercise, questions };
-    })
-    .filter((exercise) => exercise.questions.length > 0);
-
-  return {
-    exercises: filteredExercises,
-    rejectedQuestionLabels,
-    reviewQuestionLabels,
-  };
-}
-
 export async function generateWordDocument(
   exercises: ExerciseResult[],
   options: DocxExportOptions
 ): Promise<Blob> {
-  const exportPlan = prepareWordExport(exercises);
-  if (exportPlan.exercises.length === 0) {
-    throw new Error('Không còn câu hỏi hợp lệ để xuất sau khi loại các câu REJECT.');
-  }
-  exercises = exportPlan.exercises;
   const { headerInfo, includeAnswerKey, includeExplanations, includeAudioScript } = options;
 
   const docChildren: any[] = [];
