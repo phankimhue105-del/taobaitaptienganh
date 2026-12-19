@@ -24,6 +24,13 @@ const source = {
 };
 
 function question(correctAnswer: string, number = 1): QuestionItem {
+  const answerKey = correctAnswer.trim().charAt(0).toUpperCase();
+  const answerText = {
+    A: 'alpha',
+    B: 'bravo',
+    C: 'charlie',
+    D: 'delta',
+  }[answerKey] || '';
   return {
     id: `q-${number}`,
     number,
@@ -35,7 +42,7 @@ function question(correctAnswer: string, number = 1): QuestionItem {
       { key: 'D', text: 'delta' },
     ],
     correctAnswer,
-    explanation: 'Fixture only.',
+    explanation: `A. alpha; B. bravo; C. charlie; D. delta. ${answerKey}. ${answerText} is the verified odd one out.`,
   };
 }
 
