@@ -11,7 +11,6 @@ import {
   ExerciseParameter,
   ExerciseResult,
   ExtractedMaterial,
-  McqReviewerFinding,
   QuestionItem,
   CefrLevel,
 } from './types';
@@ -19,7 +18,6 @@ import { CheckCircle2, AlertCircle, AlertTriangle, Loader2, RotateCcw } from 'lu
 import {
   extractExercisesPayload,
   fetchGenerateExercises,
-  fetchMcqReviewerFindings,
 } from './utils/apiClient';
 import {
   computeStringHash,
@@ -28,17 +26,7 @@ import {
   setCachedExercises,
   getSavedTemplates,
 } from './utils/storage';
-import {
-  getExerciseExportBlockers,
-  formatQualityMessage,
-  mergeValidatedExerciseUpdate,
-  validateAndFixMcqBalance,
-} from './utils/mcqQuality';
-import {
-  applyMcqReviewerFindings,
-  approveMcqReviewByTeacher,
-  invalidateMcqReviewerFindings,
-} from './utils/mcqReview';
+import { validateAndFixMcqBalance } from './utils/mcqQuality';
 
 export default function App() {
   const [activeStep, setActiveStep] = useState<number>(1);
@@ -75,7 +63,6 @@ export default function App() {
   const [templateCount, setTemplateCount] = useState<number>(0);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [qualityNotice, setQualityNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setTemplateCount(getSavedTemplates().length);
@@ -84,66 +71,6 @@ export default function App() {
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
-  };
-
-  const independentlyReviewExercises = async (
-    rawExercises: unknown[],
-    balance: boolean
-  ) => {
-    const structural = validateAndFixMcqBalance(rawExercises, balance);
-    let findings: McqReviewerFinding[] = [];
-    let reviewerError: string | undefined;
-    try {
-      findings = await fetchMcqReviewerFindings(structural.exercises);
-    } catch (error) {
-      reviewerError =
-        error instanceof Error ? error.message : 'Không thể kết nối AI reviewer.';
-      console.error('MCQ reviewer unavailable:', reviewerError);
-    }
-
-    const withFindings = applyMcqReviewerFindings(structural.exercises, findings);
-    return {
-      structural,
-      result: validateAndFixMcqBalance(withFindings, false),
-      reviewerError,
-    };
-  };
-
-  const applyIndependentQualityGate = async (
-    rawExercises: unknown[],
-    variant: number,
-    balance = true
-  ): Promise<ExerciseResult[]> => {
-    const { structural, result, reviewerError } =
-      await independentlyReviewExercises(rawExercises, balance);
-    const rejectedCount =
-      structural.rejectedQuestions.length + result.rejectedQuestions.length;
-    const reviewCount = result.reviewQuestions.length;
-
-    if (rejectedCount > 0 || reviewCount > 0) {
-      const message = formatQualityMessage(
-        [...structural.errors, ...result.errors],
-        rejectedCount
-      );
-      const reviewMessage =
-        reviewCount > 0
-          ? `${reviewCount} câu REVIEW_REQUIRED do thiếu dữ liệu xác minh hoặc còn mơ hồ; cần giáo viên kiểm tra.`
-          : '';
-      const reviewerMessage = reviewerError
-        ? `AI reviewer lỗi: ${reviewerError}.`
-        : '';
-      setQualityNotice(
-        [
-          rejectedCount > 0 ? `Đề ${variant}: ${message}` : '',
-          reviewMessage ? `Đề ${variant}: ${reviewMessage}` : '',
-          reviewerMessage ? `Đề ${variant}: ${reviewerMessage}` : '',
-        ]
-          .filter(Boolean)
-          .join(' ')
-      );
-    }
-
-    return result.exercises;
   };
 
   const refreshTemplateCount = () => setTemplateCount(getSavedTemplates().length);
@@ -160,82 +87,48 @@ export default function App() {
     }
 
     const cachedExerciseIds = completedExercises.map((exercise) => exercise.id);
-    let validatedCacheById = new Map<string, ExerciseResult>();
-    if (completedExercises.length > 0) {
-      const validatedCache = await applyIndependentQualityGate(completedExercises, variant, false);
-      validatedCacheById = new Map(validatedCache.map((exercise) => [exercise.id, exercise]));
-    }
+    const cachedExerciseById = new Map(
+      completedExercises.map((exercise) => [exercise.id, exercise])
+    );
 
-    const hasRejectedQuestion = (exercise: ExerciseResult) =>
-      exercise.questions.some(
-        (question) =>
-          question.mcqValidation?.status === 'REJECT' ||
-          question.semanticValidation?.status === 'invalid'
-      );
-
-    const generateValidatedExercise = async (
+    const generateExercise = async (
       parameter: ExerciseParameter
     ): Promise<ExerciseResult> => {
-      let lastError: Error | undefined;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        const data = await fetchGenerateExercises({
-          rawMaterial: rawText,
-          extractedData: extractedMaterial,
-          parameters: [parameter],
-          examVariant: variant,
-          totalExams: totalVariants,
-        });
-        const rawExercises = extractExercisesPayload(data);
-        if (rawExercises.length !== 1) {
-          throw new Error(
-            `AI cần trả về đúng một dạng bài cho "${parameter.exerciseType}", nhưng nhận được ${rawExercises.length}.`
-          );
-        }
-
-        const validated = await applyIndependentQualityGate(rawExercises, variant);
-        const candidate = validated[0];
-        if (
-          candidate &&
-          candidate.questions.length === parameter.questionCount &&
-          !hasRejectedQuestion(candidate)
-        ) {
-          return candidate;
-        }
-
-        if (
-          candidate &&
-          attempt === 1 &&
-          candidate.questions.length === parameter.questionCount
-        ) {
-          return candidate;
-        }
-        lastError = new Error(
-          candidate
-            ? `Dạng bài "${parameter.exerciseType}" còn câu REJECT hoặc thiếu câu sau khi tạo lại.`
-            : `Dạng bài "${parameter.exerciseType}" không có câu nào đạt kiểm định cấu trúc.`
+      const data = await fetchGenerateExercises({
+        rawMaterial: rawText,
+        extractedData: extractedMaterial,
+        parameters: [parameter],
+        examVariant: variant,
+        totalExams: totalVariants,
+      });
+      const rawExercises = extractExercisesPayload(data);
+      if (rawExercises.length !== 1) {
+        throw new Error(
+          `AI cần trả về đúng một dạng bài cho "${parameter.exerciseType}", nhưng nhận được ${rawExercises.length}.`
         );
       }
 
-      throw lastError || new Error(`Không thể tạo dạng bài "${parameter.exerciseType}".`);
+      const { exercises: balancedExercises } = validateAndFixMcqBalance(
+        rawExercises as ExerciseResult[]
+      );
+      const exercise = balancedExercises[0];
+      if (!exercise) {
+        throw new Error(`AI không thể tạo dạng bài "${parameter.exerciseType}".`);
+      }
+      return exercise;
     };
 
-    const validatedExercises: ExerciseResult[] = [];
+    const generatedExercises: ExerciseResult[] = [];
     for (let index = 0; index < parameters.length; index++) {
       const parameter = parameters[index];
       onProgress?.(index + 1, parameters.length);
-      const cached = validatedCacheById.get(cachedExerciseIds[index] || '');
-      const cacheIsUsable =
-        cached &&
-        cached.questions.length === parameter.questionCount &&
-        !hasRejectedQuestion(cached);
-      const exercise = cacheIsUsable
-        ? cached
-        : await generateValidatedExercise(parameter);
-      validatedExercises.push(exercise);
-      setCachedExercises(variantSignature, validatedExercises);
+      const cached = cachedExerciseById.get(cachedExerciseIds[index] || '');
+      const exercise = cached || await generateExercise(parameter);
+      generatedExercises.push(exercise);
+      setCachedExercises(variantSignature, generatedExercises);
     }
 
-    return validatedExercises;
+    return generatedExercises;
   };
 
   const handleResetAll = () => {
@@ -292,7 +185,6 @@ export default function App() {
     setIsGenerating(true);
     setGenerateError(null);
     setGeneratingStatus(null);
-    setQualityNotice(null);
 
     const materialSig = computeStringHash(
       `${rawText.trim()}__${extractedMaterial?.title || ''}__${extractedMaterial?.vocabulary?.length || 0}`
@@ -477,7 +369,6 @@ export default function App() {
     setIsGenerating(true);
     setGeneratingStatus(`Đang thử tạo lại Đề ${variantNumber}...`);
     setGenerateError(null);
-    setQualityNotice(null);
 
     try {
       const materialSig = computeStringHash(
@@ -579,30 +470,7 @@ export default function App() {
     );
   };
 
-  const reviewChangedExercise = async (
-    exercise: ExerciseResult
-  ): Promise<ExerciseResult | undefined> => {
-    const invalidated = invalidateMcqReviewerFindings([exercise]);
-    const structural = validateAndFixMcqBalance(invalidated, false);
-    if (structural.exercises.length === 0) {
-      showToast(formatQualityMessage(structural.errors, structural.rejectedQuestions.length));
-      return undefined;
-    }
-    let findings: McqReviewerFinding[] = [];
-    try {
-      findings = await fetchMcqReviewerFindings(structural.exercises);
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Không thể kết nối AI reviewer.';
-      console.error('MCQ reviewer unavailable after edit:', message);
-      setQualityNotice(
-        `Chưa hoàn tất kiểm định độc lập sau khi sửa (${message}); MCQ vẫn REVIEW_REQUIRED.`
-      );
-    }
-    return applyMcqReviewerFindings(structural.exercises, findings)[0];
-  };
-
-  const handleUpdateExercise = async (
+  const handleUpdateExercise = (
     exerciseId: string,
     updated: Partial<ExerciseResult>
   ) => {
@@ -611,19 +479,8 @@ export default function App() {
       showToast('Không tìm thấy bài tập cần cập nhật.');
       return;
     }
-    const invalidated = invalidateMcqReviewerFindings([
-      { ...original, ...updated },
-    ]);
-    const pending = validateAndFixMcqBalance(invalidated, false).exercises[0];
-    if (!pending) {
-      showToast('Thay đổi bài tập không đạt kiểm định cấu trúc.');
-      return;
-    }
-    replaceCurrentExercise(pending);
-    const changed = await reviewChangedExercise(pending);
-    if (!changed) return;
-    replaceCurrentExercise(changed);
-    showToast('Đã lưu thay đổi; các câu MCQ chưa xác minh sẽ bị chặn xuất.');
+    replaceCurrentExercise({ ...original, ...updated });
+    showToast('Đã lưu thay đổi bài tập.');
   };
 
   const handleOpenAdjustment = (exerciseId?: string, questionNumber?: number) => {
@@ -641,35 +498,12 @@ export default function App() {
       return false;
     }
 
-    const reviewedExercise = await reviewChangedExercise(updatedExercise);
-    if (!reviewedExercise) {
-      showToast('Nội dung điều chỉnh không vượt qua kiểm định cấu trúc.');
-      return false;
-    }
-    const updateResult = mergeValidatedExerciseUpdate(
-      originalExercise,
-      reviewedExercise
-    );
-    const rejectedUpdateCount = reviewedExercise.questions.filter(
-      (question) => question.mcqValidation?.status === 'REJECT'
-    ).length;
-    if (updateResult.acceptedCount + updateResult.reviewCount === 0) {
-      showToast('Câu hỏi điều chỉnh bị REJECT; nội dung gốc được giữ nguyên.');
-      return false;
-    }
-
-    replaceCurrentExercise(updateResult.exercise);
-    showToast(
-      rejectedUpdateCount > 0
-        ? `${rejectedUpdateCount} câu điều chỉnh bị REJECT; nội dung gốc được giữ nguyên cho các câu đó.`
-        : updateResult.reviewCount > 0
-          ? `Đã cập nhật; ${updateResult.reviewCount} câu cần giáo viên kiểm tra thủ công.`
-          : `Đã cập nhật: ${summary}`
-    );
+    replaceCurrentExercise(updatedExercise);
+    showToast(`Đã cập nhật: ${summary}`);
     return true;
   };
 
-  const handleUpdateQuestion = async (
+  const handleUpdateQuestion = (
     exerciseId: string,
     questionId: string,
     updated: Partial<QuestionItem>
@@ -680,53 +514,15 @@ export default function App() {
       showToast('Không tìm thấy câu hỏi cần cập nhật.');
       return;
     }
-    const changedExercise: ExerciseResult = {
+    replaceCurrentExercise({
       ...original,
       questions: original.questions.map((item) =>
         item.id === questionId
-          ? { ...item, ...updated, mcqValidation: undefined }
-          : item
-      ),
-    };
-    const invalidated = invalidateMcqReviewerFindings([changedExercise]);
-    const pending = validateAndFixMcqBalance(invalidated, false).exercises[0];
-    if (!pending) {
-      showToast('Thay đổi câu hỏi không đạt kiểm định cấu trúc.');
-      return;
-    }
-    replaceCurrentExercise(pending);
-    const reviewed = await reviewChangedExercise(pending);
-    if (!reviewed) return;
-    replaceCurrentExercise(reviewed);
-    showToast('Đã lưu và kiểm định lại nội dung câu hỏi.');
-  };
-
-  const handleTeacherMcqApproval = (
-    exerciseId: string,
-    questionId: string
-  ) => {
-    const exercise = currentDisplayExercises.find(
-      (item) => item.id === exerciseId
-    );
-    const question = exercise?.questions.find(
-      (item) => item.id === questionId
-    );
-    if (!exercise || !question) return;
-    const confirmed = confirm(
-      'Xác nhận rằng bạn đã tự kiểm tra câu hỏi, từng phương án, đáp án và mức CEFR. Đây là xác nhận của giáo viên, không phải kết quả AI.'
-    );
-    if (!confirmed) return;
-    replaceCurrentExercise({
-      ...exercise,
-      questions: exercise.questions.map((item) =>
-        item.id === questionId
-          ? {
-              ...item,
-              mcqValidation: approveMcqReviewByTeacher(exercise, question),
-            }
+          ? { ...item, ...updated }
           : item
       ),
     });
+    showToast('Đã lưu thay đổi câu hỏi.');
   };
 
   // Đề hiện tại đang xem
@@ -740,13 +536,7 @@ export default function App() {
       return;
     }
 
-    const blockers = getExerciseExportBlockers(currentDisplayExercises);
     setIsExportModalOpen(true);
-    if (blockers.rejectedCount > 0 || blockers.reviewCount > 0) {
-      showToast(
-        `${blockers.reviewCount} câu REVIEW_REQUIRED vẫn được xuất; ${blockers.rejectedCount} câu REJECT sẽ bị loại khỏi file.`
-      );
-    }
   };
 
   return (
@@ -843,16 +633,6 @@ export default function App() {
           )
         )}
 
-        {qualityNotice && (
-          <div className="mb-6 p-4 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 flex items-start space-x-2.5 shadow-xs">
-            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold block">Trạng thái kiểm định câu hỏi:</span>
-              <span>{qualityNotice}</span>
-            </div>
-          </div>
-        )}
-
         {/* Step 1: Nguồn học liệu */}
         {activeStep === 1 && (
           <MaterialInputSection
@@ -885,7 +665,6 @@ export default function App() {
             onComplete={handleOpenExport}
             onOpenAdjustment={handleOpenAdjustment}
             onUpdateQuestion={handleUpdateQuestion}
-            onApproveMcqQuestion={handleTeacherMcqApproval}
             onUpdateExercise={handleUpdateExercise}
             onExportWord={handleOpenExport}
             onSaveTemplate={handleOpenSaveTemplate}
