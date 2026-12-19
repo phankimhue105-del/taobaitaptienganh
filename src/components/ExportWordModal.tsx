@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   X,
   Download,
@@ -12,9 +12,44 @@ import {
   Table2,
 } from 'lucide-react';
 import { ExerciseResult, ExamHeaderInfo, ExerciseParameter } from '../types';
-import { generateWordDocument } from '../utils/docxExport';
-import { validateAndFixMcqBalance } from '../utils/mcqQuality';
+import { generateWordDocument, prepareWordExport } from '../utils/docxExport';
+import { getExerciseExportBlockers } from '../utils/mcqQuality';
 import { generateMatrixDocument } from '../utils/matrixExport';
+
+function downloadBlob(blob: Blob, fileName: string) {
+  if (blob.size === 0) {
+    throw new Error('Tệp được tạo nhưng không có dữ liệu.');
+  }
+
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+
+  try {
+    link.click();
+    window.setTimeout(() => {
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    }, 1000);
+  } catch (error) {
+    link.remove();
+    window.URL.revokeObjectURL(url);
+    throw error;
+  }
+}
+
+function getSafeFileName(title: string, fallback: string) {
+  return (
+    title
+      .trim()
+      .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '')
+      .replace(/\s+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '') || fallback
+  );
+}
 
 interface ExportWordModalProps {
   isOpen: boolean;
@@ -56,36 +91,52 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingMatrix, setIsExportingMatrix] = useState(false);
   const [copiedSuccess, setCopiedSuccess] = useState(false);
+  const [exportStatus, setExportStatus] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const exportLock = useRef(false);
+  const wordExportPlan = useMemo(() => prepareWordExport(exercises), [exercises]);
+  const hasExportableQuestions = wordExportPlan.exercises.length > 0;
+
+  React.useEffect(() => {
+    setExportStatus(null);
+  }, [isOpen, exercises]);
 
   if (!isOpen) return null;
 
   const canExport = () => {
-    const validation = validateAndFixMcqBalance(exercises, false);
+    const blockers = getExerciseExportBlockers(exercises);
     if (
-      validation.rejectedQuestions.length === 0 &&
-      validation.reviewQuestions.length === 0 &&
-      validation.exercises.length > 0
+      exercises.length > 0 &&
+      blockers.rejectedCount === 0 &&
+      blockers.reviewCount === 0
     ) {
       return true;
     }
 
-    const messages = ['Không thể xuất: đề chưa đạt kiểm định chất lượng.'];
-    if (validation.rejectedQuestions.length > 0) {
-      messages.push(`${validation.rejectedQuestions.length} câu không hợp lệ.`);
-    }
-    if (validation.reviewQuestions.length > 0) {
-      messages.push(
-        `${validation.reviewQuestions.length} câu Pronunciation chưa đủ dữ liệu và cần giáo viên kiểm tra thủ công.`
-      );
-    }
+    const messages = [
+      'Không thể xuất: đề chưa đạt kiểm định chất lượng.',
+      `${blockers.rejectedCount} câu REJECT.`,
+      `${blockers.reviewCount} câu REVIEW_REQUIRED hoặc chưa đủ điều kiện.`,
+    ];
     alert(messages.join(' '));
     return false;
   };
 
   const handleDownloadDocx = async () => {
-    if (!canExport()) return;
+    if (exportLock.current) return;
+    if (!hasExportableQuestions) {
+      setExportStatus({
+        type: 'error',
+        message: 'Không còn câu hỏi hợp lệ để xuất. Hãy sửa hoặc tạo lại các câu REJECT.',
+      });
+      return;
+    }
 
+    exportLock.current = true;
     setIsExporting(true);
+    setExportStatus(null);
     try {
       const blob = await generateWordDocument(exercises, {
         headerInfo,
@@ -94,21 +145,23 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
         includeAudioScript,
       });
 
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const cleanTitle = (headerInfo.testTitle || 'English_Test')
-        .replace(/\s+/g, '_')
-        .replace(/[^a-zA-Z0-9_]/g, '');
-      a.download = `${cleanTitle}_EduGenius.docx`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      const cleanTitle = getSafeFileName(headerInfo.testTitle || '', 'English_Test');
+      const fileName = `${cleanTitle}_EduGenius.docx`;
+      downloadBlob(blob, fileName);
+      setExportStatus({
+        type: 'success',
+        message: `Đã tạo ${fileName} và bắt đầu tải xuống.`,
+      });
     } catch (err) {
       console.error('Error exporting DOCX:', err);
-      alert('Có lỗi khi tạo file Word. Vui lòng thử lại.');
+      const message =
+        err instanceof Error ? err.message : 'Lỗi không xác định khi tạo tệp.';
+      setExportStatus({
+        type: 'error',
+        message: `Không thể xuất file Word: ${message}`,
+      });
     } finally {
+      exportLock.current = false;
       setIsExporting(false);
     }
   };
@@ -120,17 +173,8 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
     try {
       const blob = await generateMatrixDocument(exercises, parameters, headerInfo);
 
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      const cleanTitle = (headerInfo.testTitle || 'Ma_Tran')
-        .replace(/\s+/g, '_')
-        .replace(/[^a-zA-Z0-9_]/g, '');
-      a.download = `MaTran_${cleanTitle}_EduGenius.docx`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
+      const cleanTitle = getSafeFileName(headerInfo.testTitle || '', 'Ma_Tran');
+      downloadBlob(blob, `MaTran_${cleanTitle}_EduGenius.docx`);
     } catch (err) {
       console.error('Error exporting Matrix DOCX:', err);
       alert('Có lỗi khi tạo file Ma trận. Vui lòng thử lại.');
@@ -253,6 +297,44 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
 
         {/* Modal Body */}
         <div className="p-6 space-y-4 overflow-y-auto flex-1 text-xs">
+          {(wordExportPlan.rejectedQuestionLabels.length > 0 ||
+            wordExportPlan.reviewQuestionLabels.length > 0) && (
+            <div
+              role="status"
+              className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-900 space-y-1"
+            >
+              {wordExportPlan.reviewQuestionLabels.length > 0 && (
+                <p>
+                  <strong>{wordExportPlan.reviewQuestionLabels.length} câu chưa được xác minh</strong>{' '}
+                  (REVIEW_REQUIRED) vẫn sẽ được xuất: {wordExportPlan.reviewQuestionLabels.join(', ')}.
+                </p>
+              )}
+              {wordExportPlan.rejectedQuestionLabels.length > 0 && (
+                <p>
+                  <strong>{wordExportPlan.rejectedQuestionLabels.length} câu REJECT sẽ không được xuất</strong>
+                  : {wordExportPlan.rejectedQuestionLabels.join(', ')}. Vui lòng sửa hoặc tạo lại các câu này.
+                </p>
+              )}
+            </div>
+          )}
+          {exportStatus && (
+            <div
+              role={exportStatus.type === 'error' ? 'alert' : 'status'}
+              className={`rounded-xl border p-3 ${
+                exportStatus.type === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              }`}
+            >
+              {exportStatus.message}
+            </div>
+          )}
+          {!hasExportableQuestions && (
+            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-red-800">
+              Không có câu hỏi hợp lệ để xuất. Hãy sửa hoặc tạo lại các câu REJECT.
+            </div>
+          )}
+
           {/* Header Configuration */}
           <div className="space-y-3">
             <h4 className="font-bold text-slate-800 flex items-center space-x-1.5 text-xs uppercase tracking-wider">
@@ -464,9 +546,9 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
             </button>
             <button
               onClick={handleDownloadDocx}
-              disabled={isExporting}
+              disabled={isExporting || !hasExportableQuestions}
               className={`flex items-center justify-center space-x-2 px-6 py-2.5 rounded-xl text-xs font-bold text-white shadow-lg transition ${
-                isExporting
+                isExporting || !hasExportableQuestions
                   ? 'bg-slate-300 cursor-not-allowed shadow-none'
                   : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/30'
               }`}
