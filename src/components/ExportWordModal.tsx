@@ -14,6 +14,15 @@ import {
 import { ExerciseResult, ExamHeaderInfo, ExerciseParameter } from '../types';
 import { generateWordDocument } from '../utils/docxExport';
 import { generateMatrixDocument } from '../utils/matrixExport';
+import { parseCorrectKey } from '../utils/mcqQuality';
+
+function getAnswerLabel(
+  exercise: ExerciseResult,
+  question: ExerciseResult['questions'][number]
+): string {
+  if (exercise.format === 'open_ended') return question.correctAnswer;
+  return parseCorrectKey(question.correctAnswer) || question.correctAnswer;
+}
 
 function downloadBlob(blob: Blob, fileName: string) {
   if (blob.size === 0) {
@@ -218,15 +227,35 @@ export const ExportWordModal: React.FC<ExportWordModalProps> = ({
     if (includeAnswerKey) {
       html += `<h2 style="color: #047857; text-align: center; border-top: 2pt dashed #10b981; padding-top: 15pt; margin-top: 25pt;">BẢNG ĐÁP ÁN & HƯỚNG DẪN CHẤM</h2>`;
       exercises.forEach((ex) => {
-        html += `<h3>${ex.title}</h3><table><tr>`;
-        ex.questions.forEach((q) => {
-          html += `<td><strong>${q.number}</strong><br/><span style="color:#059669; font-weight:bold;">${q.correctAnswer.split('.')[0] || q.correctAnswer}</span></td>`;
-        });
-        html += `</tr></table>`;
+        html += `<h3>${ex.title}</h3>`;
+        if (ex.format === 'open_ended') {
+          ex.questions.forEach((q) => {
+            html += `<p><strong>Câu ${q.number}:</strong> <strong style="color:#059669;">Đáp án mẫu:</strong> ${getAnswerLabel(ex, q)}</p>`;
+          });
+        } else {
+          const columnsPerRow = 10;
+          html += '<table><tbody>';
+          for (let start = 0; start < ex.questions.length; start += columnsPerRow) {
+            const rowQuestions = ex.questions.slice(start, start + columnsPerRow);
+            html += '<tr>';
+            rowQuestions.forEach((q) => {
+              html += `<td style="width:10%;"><strong>${q.number}</strong><br/><span style="color:#059669; font-weight:bold;">${getAnswerLabel(ex, q)}</span></td>`;
+            });
+            for (let emptyCell = rowQuestions.length; emptyCell < columnsPerRow; emptyCell++) {
+              html += '<td style="width:10%;">&nbsp;</td>';
+            }
+            html += '</tr>';
+          }
+          html += '</tbody></table>';
+        }
 
         if (includeExplanations) {
           ex.questions.forEach((q) => {
-            html += `<p><strong>Câu ${q.number}:</strong> <span style="color:#059669; font-weight:bold;">${q.correctAnswer}</span> — <em>${q.explanation}</em></p>`;
+            if (ex.format === 'open_ended') {
+              html += `<p><strong>Câu ${q.number}:</strong> <strong>Giải thích:</strong> <em>${q.explanation}</em></p>`;
+            } else {
+              html += `<p><strong>Câu ${q.number}:</strong> <span style="color:#059669; font-weight:bold;">${q.correctAnswer}</span> — <em>${q.explanation}</em></p>`;
+            }
           });
         }
       });
