@@ -39,6 +39,9 @@ const COGNITIVE_LEVELS: { level: CognitiveLevel; desc: string; color: string }[]
 
 const SUGGESTED_EXERCISE_TYPES = [
   'Multiple Choice',
+  'Vocabulary & Grammar (Từ vựng & Ngữ pháp)',
+  'Synonyms & Antonyms (Đồng nghĩa & Trái nghĩa)',
+  'Communication (Giao tiếp)',
   'Fill in the blanks (Điền từ khuyết)',
   'Error Identification (Tìm lỗi sai)',
   'Sentence Transformation (Viết lại câu)',
@@ -46,7 +49,9 @@ const SUGGESTED_EXERCISE_TYPES = [
   'Matching (Nối câu / từ với định nghĩa)',
   'Reading Comprehension (Đọc hiểu)',
   'Listening with Script (Kỹ năng Nghe)',
-  'Pronunciation & Stress (Ngữ âm & Trọng âm)',
+  'Pronunciation (Phát âm)',
+  'Word Stress (Trọng âm)',
+  'Writing (Viết)',
   'Sentence Scramble (Sắp xếp từ thành câu)',
 ];
 
