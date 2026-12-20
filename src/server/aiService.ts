@@ -778,6 +778,14 @@ ${cleanedExtracted ? `Dữ liệu phân tích sư phạm cốt lõi:\n${JSON.str
 DANH SÁCH BÀI TẬP CẦN TẠO (Tuân thủ nghiêm ngặt từng tham số):
 ${JSON.stringify(parameters, null, 2)}
 
+PHÂN LOẠI NỘI DUNG CHO TỪNG BÀI (BẮT BUỘC):
+- "format" chỉ quyết định hình thức trả lời (MCQ, True/False hoặc tự luận), không quyết định chủ đề câu hỏi.
+- Dựa vào "exerciseType" để xác định nhóm khi tên nhóm được nêu rõ. Nếu "exerciseType" chỉ là hình thức chung như "Multiple Choice", "Fill in the blanks" hoặc "Error Identification", dùng "focus" và "customNotes" để xác định nhóm nội dung.
+- Mỗi bài chỉ thuộc một nhóm nội dung: Pronunciation (âm/âm vị); Word Stress (trọng âm); Vocabulary & Grammar (từ vựng/ngữ pháp); Synonyms & Antonyms (đồng nghĩa/trái nghĩa); Communication (tình huống hội thoại); Reading (đọc hiểu dựa trên bài đọc); Writing (tạo hoặc biến đổi câu); Listening (nghe với audioScript, nếu được yêu cầu).
+- Không trộn câu hỏi giữa các nhóm. Đặc biệt, Pronunciation và Word Stress là hai nhóm riêng; không đưa câu phát âm hoặc trọng âm vào Vocabulary & Grammar. Nếu nhóm được chọn là Vocabulary & Grammar, mọi câu chỉ kiểm tra từ vựng/ngữ pháp.
+- Nếu cả "exerciseType", "focus" và "customNotes" đều không nêu rõ nhóm nội dung, mặc định chọn Vocabulary & Grammar; không tự đưa Pronunciation hoặc Word Stress vào.
+- Với cấu hình cũ có tên gộp "Pronunciation & Stress", dùng "focus" và "customNotes" để chọn đúng một trong hai nhóm; không tạo lẫn cả hai.
+
 QUY TẮC BẮT BUỘC VỀ HÌNH THỨC:
 1. Nếu format là "mcq_3": Bắt buộc câu hỏi trắc nghiệm chỉ có 3 phương án lựa chọn: key là "A", "B", "C".
 2. Nếu format là "mcq_4": Bắt buộc câu hỏi trắc nghiệm có 4 phương án lựa chọn: key là "A", "B", "C", "D".
@@ -795,8 +803,13 @@ QUY TẮC CHẤT LƯỢNG CÂU HỎI TRẮC NGHIỆM (Bắt buộc cho mọi đ�
 11. Chỉ một đáp án đúng: CHỈ có DUY NHẤT một đáp án đúng trong ngữ cảnh. Kiểm tra kỹ lưỡng tất cả phương án trước khi xác định correctAnswer.
 12. Không để đáp án đúng nổi bật bất thường vì dài hơn, ngắn hơn hoặc có cấu trúc khác biệt rõ ràng so với các phương án còn lại.
 13. Phương án nhiễu phải sai rõ ràng về ngữ pháp hoặc ngữ nghĩa nhưng vẫn hợp lý để đánh lừa học sinh thiếu kiến thức.
-14. Bài Phát âm (Pronunciation & Stress): Dùng thẻ HTML <u>phần cần gạch chân</u> cho âm tiết hoặc nhóm chữ cần kiểm tra trong prompt câu hỏi. TUYỆT ĐỐI không dùng ký hiệu '>', '>>', mũi tên hoặc ký tự thay thế khác.
+14. Pronunciation và Word Stress là hai nhóm riêng. Trong mỗi nhóm, dùng thẻ HTML <u>...</u> để gạch chân chính xác âm/nhóm chữ hoặc âm tiết cần kiểm tra trong prompt; không dùng ký hiệu '>', '>>', mũi tên hoặc ký tự thay thế khác.
 15. Với bài trắc nghiệm 3 hoặc 4 phương án, phân bố đáp án đúng giữa các key phù hợp tương đối đồng đều trong từng bài; không để quá 2 câu liên tiếp có cùng key đáp án. Không cố ý đặt đáp án theo một chuỗi lặp lại dễ đoán; ưu tiên tính chính xác nội dung hơn phân bố hình thức.
+16. Câu hỏi phải đủ dữ kiện và đúng dạng bài; câu điền từ phải có chỗ trống rõ ràng. Câu dẫn và các phương án phải cùng nói về một nội dung, không mơ hồ và không có nhiều đáp án cùng đúng.
+17. Với Synonyms & Antonyms, không chỉ ghi nhãn "Synonym:" hoặc "Antonym:". Tạo câu hỏi hoàn chỉnh nêu rõ từ mục tiêu và đặt từ đó trong một câu ngữ cảnh tự nhiên có đủ manh mối nghĩa. Hỏi rõ "closest in meaning" hoặc "opposite in meaning"; bốn phương án cùng loại từ khi phù hợp và chỉ có một đáp án tốt nhất được ngữ cảnh hỗ trợ.
+18. Với bài tìm lỗi sai, giữ nguyên câu cần kiểm tra và đánh dấu chính xác phần sai bằng <u>...</u>; chỉ có một lỗi sai rõ ràng. Với Pronunciation và Word Stress, gạch chân đúng phần cần kiểm tra và không thay đổi phần đó giữa prompt, phương án và đáp án.
+19. Với MCQ, chọn correctAnswer từ chính các phương án cuối cùng và ghi đúng key cùng nội dung phương án. Explanation phải gọi đúng key/nội dung đó và không tự tạo hoặc sắp xếp lại phương án trong phần đáp án, giải thích.
+20. Với Writing/open-ended, đưa đáp án mẫu hoàn chỉnh, đúng nghĩa và đúng ngữ pháp. Không để ghi chú nội bộ, lời nhắc, nội dung tự sửa hoặc mô tả quá trình tạo đề lọt vào câu hỏi hay lời giải.
 ${totalExams > 1 ? `
 NHIỀU ĐỀ – YÊU CẦU ĐẶC BIỆT:
 Đây là ĐỀ SỐ ${examVariant} trong tổng số ${totalExams} đề cần tạo từ cùng nguồn học liệu. Yêu cầu bắt buộc:
