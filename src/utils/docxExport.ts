@@ -57,9 +57,8 @@ function tr(
 }
 
 /**
- * Phân tích chuỗi có chứa đánh dấu gạch chân (<u>...</u> hoặc ký tự đánh dấu sai >>word<<, >word<)
- * thành mảng TextRun của docx với định dạng UnderlineType.SINGLE thực sự.
- * Đồng thời loại bỏ dấu >, >> dùng sai mục đích mà không làm ảnh hưởng văn bản hợp lệ.
+ * Chuyển đánh dấu gạch chân và in đậm thành định dạng TextRun của DOCX.
+ * Các ký tự >>word<< và >word< được hỗ trợ như dấu gạch chân tương thích.
  */
 export function parseUnderlineToRuns(
   rawText: string,
@@ -79,35 +78,52 @@ export function parseUnderlineToRuns(
   // 2. Chuyển >word< (không chứa khoảng trắng, là âm tiết/từ) thành <u>word</u>
   normalized = normalized.replace(/(?<!<)>([A-Za-z0-9_-]+)<(?!\/)/g, '<u>$1</u>');
   // 3. Chuyển dạng HTML bị escape &lt;u&gt;...&lt;/u&gt;
-  normalized = normalized.replace(/&lt;u&gt;(.*?)&lt;\/u&gt;/gi, '<u>$1</u>');
+  normalized = normalized.replace(
+    /&lt;(\/?)(u|b|strong)&gt;/gi,
+    '<$1$2>'
+  );
 
-  // Nếu không có thẻ <u>, trả về 1 TextRun thông thường
-  if (!normalized.includes('<u>')) {
-    return [tr(normalized, opts)];
+  if (!/<\/?(?:u|b|strong)\b/i.test(normalized)) {
+    return [tr(normalized.replace(/<[^>]+>/g, ''), opts)];
   }
 
   const runs: TextRun[] = [];
-  const parts = normalized.split(/(<u>.*?<\/u>)/gi);
+  const parts = normalized.split(/(<\/?(?:u|b|strong)\b[^>]*>)/gi);
+  let underline = Boolean(opts.underline);
+  let bold = Boolean(opts.bold);
 
   for (const part of parts) {
     if (!part) continue;
-    if (part.toLowerCase().startsWith('<u>') && part.toLowerCase().endsWith('</u>')) {
-      const cleanContent = part.replace(/<\/?u>/gi, '');
+    if (/^<u\s*>$/i.test(part)) {
+      underline = true;
+      continue;
+    }
+    if (/^<\/u\s*>$/i.test(part)) {
+      underline = false;
+      continue;
+    }
+    if (/^<(?:b|strong)\b[^>]*>$/i.test(part)) {
+      bold = true;
+      continue;
+    }
+    if (/^<\/(?:b|strong)\s*>$/i.test(part)) {
+      bold = false;
+      continue;
+    }
+
+    const textOnly = part.replace(/<[^>]+>/g, '');
+    if (textOnly) {
       runs.push(
-        tr(cleanContent, {
+        tr(textOnly, {
           ...opts,
-          underline: true,
+          bold: bold || Boolean(opts.bold),
+          underline: underline || Boolean(opts.underline),
         })
       );
-    } else {
-      const textOnly = part.replace(/<[^>]+>/g, '');
-      if (textOnly) {
-        runs.push(tr(textOnly, opts));
-      }
     }
   }
 
-  return runs.length > 0 ? runs : [tr(rawText, opts)];
+  return runs.length > 0 ? runs : [tr(rawText.replace(/<[^>]+>/g, ''), opts)];
 }
 
 /** Paragraph mặc định với giãn dòng 1.15 */
@@ -408,48 +424,106 @@ export async function generateWordDocument(
         )
       );
 
-      // Bảng tóm tắt đáp án
-      const tableCells = ex.questions.map(
-        (q) =>
-          new TableCell({
-            width: { size: Math.max(8, Math.floor(100 / ex.questions.length)), type: WidthType.PERCENTAGE },
-            shading: { type: ShadingType.CLEAR, fill: 'ECFDF5', color: 'auto' },
-            children: [
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { line: LINE_SPACING },
-                children: [tr(`${q.number}`, { bold: true, size: SIZE_SMALL })],
-              }),
-              new Paragraph({
-                alignment: AlignmentType.CENTER,
-                spacing: { line: LINE_SPACING },
-                children: [
-                  tr(getAnswerLabel(ex, q), { bold: true, size: SIZE_BODY, color: '059669' }),
-                ],
-              }),
-            ],
-          })
-      );
+      if (ex.format === 'open_ended') {
+        ex.questions.forEach((q) => {
+          docChildren.push(
+            para(
+              [
+                tr(`Câu ${q.number}: `, { bold: true, size: SIZE_BODY }),
+                tr('Đáp án mẫu: ', { bold: true, color: '059669', size: SIZE_BODY }),
+                ...parseUnderlineToRuns(getAnswerLabel(ex, q), {
+                  bold: true,
+                  color: '059669',
+                  size: SIZE_BODY,
+                }),
+              ],
+              { spacing: { line: LINE_SPACING, before: 40, after: 80 } }
+            )
+          );
+        });
+      } else {
+        const answerKeyColumnCount = 10;
+        const answerKeyRows: TableRow[] = [];
 
-      if (tableCells.length > 0) {
-        docChildren.push(
-          new Table({
-            width: { size: 100, type: WidthType.PERCENTAGE },
-            rows: [new TableRow({ children: tableCells })],
-          })
-        );
+        for (let start = 0; start < ex.questions.length; start += answerKeyColumnCount) {
+          const rowQuestions = ex.questions.slice(start, start + answerKeyColumnCount);
+          const rowCells = rowQuestions.map(
+            (q) =>
+              new TableCell({
+                width: { size: 10, type: WidthType.PERCENTAGE },
+                shading: { type: ShadingType.CLEAR, fill: 'ECFDF5', color: 'auto' },
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { line: LINE_SPACING },
+                    children: [tr(`${q.number}`, { bold: true, size: SIZE_SMALL })],
+                  }),
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    spacing: { line: LINE_SPACING },
+                    children: [
+                      tr(getAnswerLabel(ex, q), { bold: true, size: SIZE_BODY, color: '059669' }),
+                    ],
+                  }),
+                ],
+              })
+          );
+
+          while (rowCells.length < answerKeyColumnCount) {
+            rowCells.push(
+              new TableCell({
+                width: { size: 10, type: WidthType.PERCENTAGE },
+                children: [new Paragraph({ children: [tr('', { size: SIZE_SMALL })] })],
+              })
+            );
+          }
+
+          answerKeyRows.push(new TableRow({ children: rowCells }));
+        }
+
+        if (answerKeyRows.length > 0) {
+          docChildren.push(
+            new Table({
+              width: { size: 100, type: WidthType.PERCENTAGE },
+              rows: answerKeyRows,
+            })
+          );
+        }
       }
 
       // Giải thích chi tiết
       if (includeExplanations) {
         docChildren.push(para([], { spacing: { line: LINE_SPACING, before: 0, after: 80 } }));
         ex.questions.forEach((q) => {
+          if (ex.format === 'open_ended') {
+            docChildren.push(
+              para(
+                [
+                  tr(`Câu ${q.number}: `, { bold: true, size: SIZE_BODY }),
+                  tr('Giải thích: ', { bold: true, size: SIZE_BODY }),
+                  ...parseUnderlineToRuns(q.explanation || '', {
+                    italics: true,
+                    size: SIZE_BODY,
+                    color: '374151',
+                  }),
+                ],
+                { spacing: { line: LINE_SPACING, before: 40, after: 40 } }
+              )
+            );
+            return;
+          }
+
           docChildren.push(
             para(
               [
                 tr(`Câu ${q.number}: `, { bold: true, size: SIZE_BODY }),
                 tr(`${getAnswerLabel(ex, q)} `, { bold: true, color: '059669', size: SIZE_BODY }),
-                tr(`— ${q.explanation}`, { italics: true, size: SIZE_BODY, color: '374151' }),
+                tr('— ', { italics: true, size: SIZE_BODY, color: '374151' }),
+                ...parseUnderlineToRuns(q.explanation || '', {
+                  italics: true,
+                  size: SIZE_BODY,
+                  color: '374151',
+                }),
               ],
               { spacing: { line: LINE_SPACING, before: 40, after: 40 } }
             )
