@@ -77,6 +77,21 @@ function isMultipleChoiceFormat(format: ExerciseFormat): boolean {
   return MULTIPLE_CHOICE_FORMATS.includes(format);
 }
 
+function remapExplanationOptionReferences(
+  explanation: string,
+  keyMap: Map<string, string>
+): string {
+  const remapKey = (key: string) => keyMap.get(key.toUpperCase()) || key;
+
+  return explanation.replace(
+    /((?:option|choice|answer|phương án|đáp án)\s+)([A-D])\b|\b([A-D])(?=[.)]\s)/gi,
+    (_match, label: string | undefined, labelledKey: string | undefined, standaloneKey: string | undefined) =>
+      label
+        ? `${label}${remapKey(labelledKey || '')}`
+        : remapKey(standaloneKey || '')
+  );
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Shuffle options + update correctAnswer (bảo toàn tính đúng)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -107,6 +122,30 @@ function shuffleOptionsToKey(q: QuestionItem, targetKey: string, numOptions: num
     ...opt,
     key: expectedKeys[idx],
   }));
+  const newKeyByOldKey = new Map(
+    q.options.map(
+      (option, index) =>
+        [
+          option.key.toUpperCase(),
+          expectedKeys[
+            index === targetIndex
+              ? correctIndex
+              : index === correctIndex
+                ? targetIndex
+                : index
+          ],
+        ] as const
+    )
+  );
+  const semanticCandidate = q.semanticCandidate
+    ? {
+        ...q.semanticCandidate,
+        options: q.semanticCandidate.options.map((option) => ({
+          ...option,
+          key: newKeyByOldKey.get(option.key.toUpperCase()) || option.key,
+        })),
+      }
+    : q.semanticCandidate;
 
   const answerHasText = /^\s*[A-Da-d][.)]\s*/.test(q.correctAnswer);
   const newCorrectAnswer = answerHasText
@@ -117,6 +156,8 @@ function shuffleOptionsToKey(q: QuestionItem, targetKey: string, numOptions: num
     ...q,
     options: newOptions,
     correctAnswer: newCorrectAnswer,
+    explanation: remapExplanationOptionReferences(q.explanation, newKeyByOldKey),
+    semanticCandidate,
   };
 }
 
